@@ -131,3 +131,23 @@ fn scan_json_finds_multiple_roots_target_prefix_and_nested_artifacts_inside_trac
     let _ = fs::remove_dir_all(root_a);
     let _ = fs::remove_dir_all(root_b);
 }
+
+#[test]
+fn roots_subcommand_outputs_valid_json() {
+    let root = make_temp_dir("clean-my-code-roots-cmd");
+    let output = Command::new(env!("CARGO_BIN_EXE_clean-my-code"))
+        .arg("--root")
+        .arg(&root)
+        .args(["roots", "--json"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("roots --json must be valid JSON");
+    assert_eq!(parsed["roots"].as_array().unwrap().len(), 1);
+    let _ = fs::remove_dir_all(root);
+}

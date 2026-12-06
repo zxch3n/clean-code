@@ -197,6 +197,155 @@ pub fn scan_plan_candidates(
     candidates
 }
 
+/// Streams discovered repo batches as soon as each scan root finishes walking,
+/// enabling near-instant time-to-first-row in interactive TUI mode.
+pub fn stream_plan_repo_batches<F>(plan: &ScanPlan, matcher: &ArtifactMatcher, on_repo: F)
+where
+    F: Fn(PathBuf, Vec<DiscoveredCandidate>) + Send + Sync,
+{
+    let home = user_home_dir().and_then(|h| std::fs::canonicalize(h).ok());
+    let home_ref = home.as_deref();
+    let excludes = plan.exclude_paths.as_slice();
+    let current_uid = current_euid();
+    let reverse = plan.reverse_discover_worktrees;
+
+    let emitted_repos = Arc::new(Mutex::new(HashSet::<PathBuf>::new()));
+    let visited_repos = Arc::new(Mutex::new(HashSet::<PathBuf>::new()));
+    let reverse_worktrees = Arc::new(Mutex::new(Vec::<PathBuf>::new()));
+    let on_repo = &on_repo;
+
+    // Walk each root in parallel; as soon as a root finishes, immediately emit its repos!
+    rayon::scope(|outer| {
+        for root in &plan.walk_roots {
+            let root = root.clone();
+            let emitted_repos = Arc::clone(&emitted_repos);
+            let visited_repos = Arc::clone(&visited_repos);
+            let reverse_worktrees = Arc::clone(&reverse_worktrees);
+            outer.spawn(move |_| {
+                let local_state = Arc::new(Mutex::new(DiscoveryState::default()));
+                rayon::scope(|inner| {
+                    scan_single_root(
+                        inner,
+                        &root,
+                        matcher,
+                        excludes,
+                        home_ref,
+                        current_uid,
+                        reverse,
+                        Arc::clone(&local_state),
+                    );
+                });
+
+                let finished = match Arc::try_unwrap(local_state) {
+                    Ok(m) => m.into_inner().unwrap_or_default(),
+                    Err(arc) => {
+                        let g = arc.lock().unwrap_or_else(|p| p.into_inner());
+                        DiscoveryState {
+                            candidates: g.candidates.clone(),
+                            visited_repos: g.visited_repos.clone(),
+                            reverse_worktrees: g.reverse_worktrees.clone(),
+                        }
+                    }
+                };
+
+                {
+                    let mut v = visited_repos.lock().unwrap_or_else(|p| p.into_inner());
+                    v.extend(finished.visited_repos);
+                }
+                if !finished.reverse_worktrees.is_empty() {
+                    let mut r = reverse_worktrees.lock().unwrap_or_else(|p| p.into_inner());
+                    r.extend(finished.reverse_worktrees);
+                }
+
+                emit_grouped_candidates(finished.candidates, &emitted_repos, on_repo);
+            });
+        }
+    });
+
+    // Pass 2: reverse-discovered linked worktrees.
+    if reverse {
+        let extra_worktrees: Vec<PathBuf> = {
+            let visited = visited_repos.lock().unwrap_or_else(|p| p.into_inner());
+            let mut extras =
+                std::mem::take(&mut *reverse_worktrees.lock().unwrap_or_else(|p| p.into_inner()));
+            extras.sort();
+            extras.dedup();
+            extras
+                .into_iter()
+                .filter(|wt| !plan.is_excluded(wt) && !visited.contains(wt))
+                .collect()
+        };
+
+        if !extra_worktrees.is_empty() {
+            rayon::scope(|outer| {
+                for wt in extra_worktrees {
+                    let emitted_repos = Arc::clone(&emitted_repos);
+                    outer.spawn(move |_| {
+                        let wt_root = ScanRoot {
+                            kind: crate::sources::SourceKind::Worktree,
+                            path: wt,
+                            require_owner_uid: false,
+                            allow_parent_git: false,
+                        };
+                        let local_state = Arc::new(Mutex::new(DiscoveryState::default()));
+                        rayon::scope(|inner| {
+                            scan_single_root(
+                                inner,
+                                &wt_root,
+                                matcher,
+                                excludes,
+                                home_ref,
+                                current_uid,
+                                false,
+                                Arc::clone(&local_state),
+                            );
+                        });
+                        let candidates = match Arc::try_unwrap(local_state) {
+                            Ok(m) => m.into_inner().unwrap_or_default().candidates,
+                            Err(arc) => arc
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .candidates
+                                .clone(),
+                        };
+                        emit_grouped_candidates(candidates, &emitted_repos, on_repo);
+                    });
+                }
+            });
+        }
+    }
+}
+
+fn emit_grouped_candidates<F>(
+    candidates: Vec<DiscoveredCandidate>,
+    emitted_repos: &Arc<Mutex<HashSet<PathBuf>>>,
+    on_repo: &F,
+) where
+    F: Fn(PathBuf, Vec<DiscoveredCandidate>) + Send + Sync,
+{
+    use rayon::prelude::*;
+    use std::collections::HashMap;
+
+    let mut by_repo: HashMap<PathBuf, Vec<DiscoveredCandidate>> = HashMap::new();
+    for c in candidates {
+        by_repo.entry(c.repo_root.clone()).or_default().push(c);
+    }
+
+    let batches: Vec<(PathBuf, Vec<DiscoveredCandidate>)> = by_repo
+        .into_iter()
+        .filter(|(repo_root, _)| {
+            let mut guard = emitted_repos.lock().unwrap_or_else(|p| p.into_inner());
+            guard.insert(repo_root.clone())
+        })
+        .collect();
+
+    batches.into_par_iter().for_each(|(repo_root, mut items)| {
+        items.sort();
+        items.dedup_by(|a, b| a.path == b.path);
+        on_repo(repo_root, items);
+    });
+}
+
 /// Re-scans inside a directory that matched an artifact name (e.g. a tracked `build/` folder)
 /// after Git validation rejected it, so nested artifacts like `build/tools/node_modules` are not missed.
 pub fn rescan_inside_rejected_dir(
@@ -239,7 +388,6 @@ pub fn rescan_inside_rejected_dir(
     candidates
 }
 
-/// Convenience helper primarily for unit tests and single-root callers.
 #[cfg(test)]
 pub fn scan_artifact_dirs(root: &Path, matcher: &ArtifactMatcher) -> Vec<PathBuf> {
     let plan = ScanPlan {
@@ -366,7 +514,7 @@ fn scan_dir<'scope>(
         }
 
         let path = entry.path();
-        if excludes.iter().any(|ex| path.starts_with(ex)) {
+        if !excludes.is_empty() && excludes.iter().any(|ex| path.starts_with(ex)) {
             continue;
         }
 
@@ -374,8 +522,26 @@ fn scan_dir<'scope>(
             continue;
         }
 
-        // Enforce UID ownership inside shared temp dirs (/tmp, /var/tmp) and same-FS boundary.
-        if !passes_fs_and_uid_guards(&path, root_dev, require_owner_uid, current_uid) {
+        // Only run `lstat` FS/UID guards outside git repos or inside shared temp dirs;
+        // inside a git repo on the same volume, `d_type` already guarantees non-symlink dirs.
+        if (current_repo.is_none() || require_owner_uid)
+            && !passes_fs_and_uid_guards(&path, root_dev, require_owner_uid, current_uid)
+        {
+            continue;
+        }
+
+        // Fast-path: if already inside a git repo and name matches an artifact pattern,
+        // skip `has_dot_git` / `is_bare_git_dir` checks (artifacts like `node_modules` / `target`
+        // are leaf targets, not nested repos).
+        if let Some(ref repo_root) = current_repo
+            && matcher.matches(&file_name)
+        {
+            let mut guard = state.lock().unwrap_or_else(|p| p.into_inner());
+            guard.candidates.push(DiscoveredCandidate {
+                repo_root: repo_root.clone(),
+                path,
+                require_owner_uid,
+            });
             continue;
         }
 
@@ -415,19 +581,6 @@ fn scan_dir<'scope>(
             continue;
         }
 
-        // Only match artifact directory names when we are inside a Git repository.
-        if let Some(ref repo_root) = current_repo
-            && matcher.matches(&file_name)
-        {
-            let mut guard = state.lock().unwrap_or_else(|p| p.into_inner());
-            guard.candidates.push(DiscoveredCandidate {
-                repo_root: repo_root.clone(),
-                path,
-                require_owner_uid,
-            });
-            continue;
-        }
-
         let state = Arc::clone(&state);
         let next_repo = current_repo.clone();
         scope.spawn(move |scope| {
@@ -456,7 +609,6 @@ fn should_prune_dir(
 ) -> bool {
     let name = file_name.to_string_lossy();
 
-    // Universal system/metadata directories we never descend into.
     if matches!(
         name.as_ref(),
         ".Trash"
@@ -469,7 +621,6 @@ fn should_prune_dir(
         return true;
     }
 
-    // Cloud storage / IDE runtime directories that must never be crawled or hydrated.
     if matches!(
         name.as_ref(),
         "CloudStorage"
@@ -484,7 +635,6 @@ fn should_prune_dir(
         return true;
     }
 
-    // macOS TCC-protected & giant non-code folders when scanning directly from `$HOME`.
     if let Some(home) = tcc_guard_home
         && path.parent() == Some(home)
         && matches!(
@@ -513,7 +663,6 @@ fn should_prune_dir(
         return true;
     }
 
-    // Runtime / IPC / daemon prefixes inside shared `/tmp` and `/var/tmp`.
     if in_shared_tmp
         && (name.starts_with(".X11-unix")
             || name.starts_with(".ICE-unix")
@@ -632,7 +781,6 @@ impl ShardedInodeSet {
         Self { shards }
     }
 
-    /// Inserts `(dev, ino)` and returns `true` if it has not been seen before.
     #[cfg(unix)]
     fn insert(&self, dev: u64, ino: u64) -> bool {
         let idx = ((ino ^ dev.rotate_left(17)) as usize) & (INODE_SHARDS - 1);
@@ -643,7 +791,6 @@ impl ShardedInodeSet {
 
 struct AtomicDirStats {
     size_bytes: AtomicU64,
-    /// Seconds since UNIX_EPOCH (0 means unset).
     newest_mtime_secs: AtomicU64,
 }
 
@@ -661,8 +808,7 @@ impl AtomicDirStats {
         }
     }
 
-    fn merge_mtime(&self, mtime: Option<SystemTime>) {
-        let secs = system_time_to_secs(mtime);
+    fn merge_mtime_secs(&self, secs: u64) {
         if secs > 0 {
             self.newest_mtime_secs.fetch_max(secs, Ordering::Relaxed);
         }
@@ -670,14 +816,9 @@ impl AtomicDirStats {
 
     fn into_stats(self) -> DirStats {
         let secs = self.newest_mtime_secs.load(Ordering::Relaxed);
-        let newest_mtime = if secs > 0 {
-            Some(UNIX_EPOCH + Duration::from_secs(secs))
-        } else {
-            None
-        };
         DirStats {
             size_bytes: self.size_bytes.load(Ordering::Relaxed),
-            newest_mtime,
+            newest_mtime: (secs > 0).then(|| UNIX_EPOCH + Duration::from_secs(secs)),
         }
     }
 }
@@ -688,9 +829,9 @@ fn system_time_to_secs(time: Option<SystemTime>) -> u64 {
         .unwrap_or(0)
 }
 
-/// Computes physical disk usage (via `st_blocks * 512` on Unix, with `(dev, ino)` hardlink
-/// deduplication and macOS `SF_DATALESS` protection) and newest modification time
-/// (ignoring `.DS_Store` noise).
+/// Computes physical disk usage (via `getattrlistbulk` on macOS, `st_blocks * 512` on Unix,
+/// with `(dev, ino)` hardlink deduplication and `SF_DATALESS` protection) and newest modification
+/// time (ignoring `.DS_Store` noise).
 #[cfg(test)]
 pub fn dir_stats(root: &Path) -> Result<DirStats> {
     let seen_inodes = Arc::new(ShardedInodeSet::new());
@@ -723,6 +864,7 @@ pub fn dir_stats_with_dedup(root: &Path, seen_inodes: &Arc<ShardedInodeSet>) -> 
         walk_dir_stats(
             scope,
             root.to_path_buf(),
+            0,
             Arc::clone(&global),
             Arc::clone(seen_inodes),
         );
@@ -740,63 +882,377 @@ pub fn dir_stats_with_dedup(root: &Path, seen_inodes: &Arc<ShardedInodeSet>) -> 
     }
 }
 
+/// Only spawn child Rayon tasks for the top 2 levels of an artifact tree; deeper subtrees
+/// run on a tight iterative stack with a single reusable buffer (eliminating millions of tiny tasks).
+const MAX_PARALLEL_STATS_DEPTH: usize = 2;
+
 fn walk_dir_stats<'scope>(
     scope: &rayon::Scope<'scope>,
-    dir: PathBuf,
+    start_dir: PathBuf,
+    start_depth: usize,
     global: Arc<AtomicDirStats>,
     seen_inodes: Arc<ShardedInodeSet>,
 ) {
-    let entries = match std::fs::read_dir(&dir) {
-        Ok(entries) => entries,
-        Err(_) => return,
-    };
-
+    let mut stack = vec![(start_dir, start_depth)];
     let mut local_bytes = 0u64;
     let mut local_mtime_secs = 0u64;
 
-    if let Ok(meta) = std::fs::symlink_metadata(&dir)
-        && !meta.file_type().is_symlink()
-    {
-        local_mtime_secs = local_mtime_secs.max(system_time_to_secs(meta.modified().ok()));
-    }
+    #[cfg(target_os = "macos")]
+    let mut bulk_buf = vec![0u8; 64 * 1024];
 
-    for entry in entries {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(_) => continue,
-        };
-        let file_type = match entry.file_type() {
-            Ok(file_type) => file_type,
-            Err(_) => continue,
-        };
-
-        if file_type.is_symlink() {
-            continue;
+    while let Some((dir, depth)) = stack.pop() {
+        #[cfg(target_os = "macos")]
+        {
+            if walk_dir_macos_bulk(
+                &dir,
+                &mut bulk_buf,
+                &seen_inodes,
+                &mut local_bytes,
+                &mut local_mtime_secs,
+                |sub_dir| {
+                    if depth < MAX_PARALLEL_STATS_DEPTH {
+                        let global = Arc::clone(&global);
+                        let seen_inodes = Arc::clone(&seen_inodes);
+                        scope.spawn(move |scope| {
+                            walk_dir_stats(scope, sub_dir, depth + 1, global, seen_inodes);
+                        });
+                    } else {
+                        stack.push((sub_dir, depth + 1));
+                    }
+                },
+            ) {
+                continue;
+            }
         }
 
-        let path = entry.path();
-        if file_type.is_dir() {
-            let global = Arc::clone(&global);
-            let seen_inodes = Arc::clone(&seen_inodes);
-            scope.spawn(move |scope| walk_dir_stats(scope, path, global, seen_inodes));
-            continue;
+        // Standard portable fallback (Linux, Windows, or if getattrlistbulk fails).
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(_) => continue,
+        };
+
+        if let Ok(meta) = std::fs::symlink_metadata(&dir)
+            && !meta.file_type().is_symlink()
+        {
+            local_mtime_secs = local_mtime_secs.max(system_time_to_secs(meta.modified().ok()));
         }
 
-        if file_type.is_file() {
-            let meta = match entry.metadata() {
-                Ok(meta) => meta,
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
                 Err(_) => continue,
             };
-            local_bytes = local_bytes.saturating_add(file_physical_bytes(&meta, &seen_inodes));
-            if entry.file_name() != ".DS_Store" {
-                local_mtime_secs = local_mtime_secs.max(system_time_to_secs(meta.modified().ok()));
+            let file_type = match entry.file_type() {
+                Ok(file_type) => file_type,
+                Err(_) => continue,
+            };
+
+            if file_type.is_symlink() {
+                continue;
+            }
+
+            let path = entry.path();
+            if file_type.is_dir() {
+                if depth < MAX_PARALLEL_STATS_DEPTH {
+                    let global = Arc::clone(&global);
+                    let seen_inodes = Arc::clone(&seen_inodes);
+                    scope.spawn(move |scope| {
+                        walk_dir_stats(scope, path, depth + 1, global, seen_inodes);
+                    });
+                } else {
+                    stack.push((path, depth + 1));
+                }
+                continue;
+            }
+
+            if file_type.is_file() {
+                let meta = match entry.metadata() {
+                    Ok(meta) => meta,
+                    Err(_) => continue,
+                };
+                local_bytes = local_bytes.saturating_add(file_physical_bytes(&meta, &seen_inodes));
+                if entry.file_name() != ".DS_Store" {
+                    local_mtime_secs =
+                        local_mtime_secs.max(system_time_to_secs(meta.modified().ok()));
+                }
             }
         }
     }
 
     global.add_bytes(local_bytes);
-    if local_mtime_secs > 0 {
-        global.merge_mtime(Some(UNIX_EPOCH + Duration::from_secs(local_mtime_secs)));
+    global.merge_mtime_secs(local_mtime_secs);
+}
+
+/// Fast macOS directory metadata reader using `getattrlistbulk(2)`.
+/// Reads name, dev, vnode type, mtime, flags (`SF_DATALESS`), file ID, link count,
+/// and physical allocated size for ~200 entries per syscall (5-10x faster on APFS).
+#[cfg(target_os = "macos")]
+fn walk_dir_macos_bulk<F>(
+    dir: &Path,
+    buf: &mut [u8],
+    seen_inodes: &ShardedInodeSet,
+    total_bytes: &mut u64,
+    newest_mtime_secs: &mut u64,
+    mut on_subdir: F,
+) -> bool
+where
+    F: FnMut(PathBuf),
+{
+    use std::ffi::{CString, OsStr};
+    use std::os::unix::ffi::OsStrExt;
+
+    #[repr(C)]
+    struct AttrList {
+        bitmapcount: u16,
+        reserved: u16,
+        commonattr: u32,
+        volattr: u32,
+        dirattr: u32,
+        fileattr: u32,
+        forkattr: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct AttributeSet {
+        commonattr: u32,
+        volattr: u32,
+        dirattr: u32,
+        fileattr: u32,
+        forkattr: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct AttrReference {
+        attr_dataoffset: i32,
+        attr_length: u32,
+    }
+
+    const ATTR_BIT_MAP_COUNT: u16 = 5;
+    const ATTR_CMN_NAME: u32 = 0x0000_0001;
+    const ATTR_CMN_DEVID: u32 = 0x0000_0002;
+    const ATTR_CMN_OBJTYPE: u32 = 0x0000_0008;
+    const ATTR_CMN_MODTIME: u32 = 0x0000_0400;
+    const ATTR_CMN_FLAGS: u32 = 0x0004_0000;
+    const ATTR_CMN_FILEID: u32 = 0x0200_0000;
+    const ATTR_CMN_RETURNED_ATTRS: u32 = 0x8000_0000;
+    const ATTR_FILE_LINKCOUNT: u32 = 0x0000_0001;
+    const ATTR_FILE_ALLOCSIZE: u32 = 0x0000_0004;
+    const FSOPT_NOFOLLOW: u64 = 0x0000_0001;
+    const VREG: u32 = 1;
+    const VDIR: u32 = 2;
+    const SF_DATALESS: u32 = 0x4000_0000;
+
+    unsafe extern "C" {
+        fn getattrlistbulk(
+            dirfd: libc::c_int,
+            alist: *mut AttrList,
+            attribute_buffer: *mut libc::c_void,
+            buffer_size: libc::size_t,
+            options: u64,
+        ) -> libc::c_int;
+    }
+
+    let Ok(c_path) = CString::new(dir.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let fd = unsafe {
+        libc::open(
+            c_path.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return false;
+    }
+
+    struct FdGuard(libc::c_int);
+    impl Drop for FdGuard {
+        fn drop(&mut self) {
+            unsafe {
+                libc::close(self.0);
+            }
+        }
+    }
+    let _fd_guard = FdGuard(fd);
+
+    let mut alist = AttrList {
+        bitmapcount: ATTR_BIT_MAP_COUNT,
+        reserved: 0,
+        commonattr: ATTR_CMN_RETURNED_ATTRS
+            | ATTR_CMN_NAME
+            | ATTR_CMN_DEVID
+            | ATTR_CMN_OBJTYPE
+            | ATTR_CMN_MODTIME
+            | ATTR_CMN_FLAGS
+            | ATTR_CMN_FILEID,
+        volattr: 0,
+        dirattr: 0,
+        fileattr: ATTR_FILE_LINKCOUNT | ATTR_FILE_ALLOCSIZE,
+        forkattr: 0,
+    };
+
+    loop {
+        let count = unsafe {
+            getattrlistbulk(
+                fd,
+                &mut alist,
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                FSOPT_NOFOLLOW,
+            )
+        };
+        if count < 0 {
+            return false;
+        }
+        if count == 0 {
+            return true;
+        }
+
+        let mut offset = 0usize;
+        for _ in 0..count {
+            if offset + 4 > buf.len() {
+                return false;
+            }
+            let entry_len = u32::from_ne_bytes([
+                buf[offset],
+                buf[offset + 1],
+                buf[offset + 2],
+                buf[offset + 3],
+            ]) as usize;
+            if entry_len < 4 || offset + entry_len > buf.len() {
+                return false;
+            }
+
+            let entry_end = offset + entry_len;
+            let mut cur = offset + 4;
+
+            if cur + std::mem::size_of::<AttributeSet>() > entry_end {
+                return false;
+            }
+            let returned =
+                unsafe { std::ptr::read_unaligned(buf.as_ptr().add(cur).cast::<AttributeSet>()) };
+            cur += std::mem::size_of::<AttributeSet>();
+
+            let mut name_bytes: &[u8] = &[];
+            if (returned.commonattr & ATTR_CMN_NAME) != 0 {
+                if cur + std::mem::size_of::<AttrReference>() > entry_end {
+                    return false;
+                }
+                let attr_ref = unsafe {
+                    std::ptr::read_unaligned(buf.as_ptr().add(cur).cast::<AttrReference>())
+                };
+                if attr_ref.attr_dataoffset >= 0 {
+                    let start = cur + attr_ref.attr_dataoffset as usize;
+                    let end = start.saturating_add(attr_ref.attr_length as usize);
+                    if end <= entry_end {
+                        let raw = &buf[start..end];
+                        // Trim trailing NUL byte(s).
+                        let trimmed_len = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+                        name_bytes = &raw[..trimmed_len];
+                    }
+                }
+                cur += std::mem::size_of::<AttrReference>();
+            }
+
+            let mut dev_id: u64 = 0;
+            if (returned.commonattr & ATTR_CMN_DEVID) != 0 {
+                if cur + 4 > entry_end {
+                    return false;
+                }
+                let dev = unsafe { std::ptr::read_unaligned(buf.as_ptr().add(cur).cast::<i32>()) };
+                dev_id = dev as u64;
+                cur += 4;
+            }
+
+            let mut obj_type: u32 = 0;
+            if (returned.commonattr & ATTR_CMN_OBJTYPE) != 0 {
+                if cur + 4 > entry_end {
+                    return false;
+                }
+                obj_type = unsafe { std::ptr::read_unaligned(buf.as_ptr().add(cur).cast::<u32>()) };
+                cur += 4;
+            }
+
+            let mut mtime_secs: u64 = 0;
+            if (returned.commonattr & ATTR_CMN_MODTIME) != 0 {
+                if cur + std::mem::size_of::<libc::timespec>() > entry_end {
+                    return false;
+                }
+                let ts = unsafe {
+                    std::ptr::read_unaligned(buf.as_ptr().add(cur).cast::<libc::timespec>())
+                };
+                if ts.tv_sec > 0 {
+                    mtime_secs = ts.tv_sec as u64;
+                }
+                cur += std::mem::size_of::<libc::timespec>();
+            }
+
+            let mut flags: u32 = 0;
+            if (returned.commonattr & ATTR_CMN_FLAGS) != 0 {
+                if cur + 4 > entry_end {
+                    return false;
+                }
+                flags = unsafe { std::ptr::read_unaligned(buf.as_ptr().add(cur).cast::<u32>()) };
+                cur += 4;
+            }
+
+            let mut file_id: u64 = 0;
+            if (returned.commonattr & ATTR_CMN_FILEID) != 0 {
+                if cur + 8 > entry_end {
+                    return false;
+                }
+                file_id = unsafe { std::ptr::read_unaligned(buf.as_ptr().add(cur).cast::<u64>()) };
+                cur += 8;
+            }
+
+            let mut link_count: u32 = 1;
+            if (returned.fileattr & ATTR_FILE_LINKCOUNT) != 0 {
+                if cur + 4 > entry_end {
+                    return false;
+                }
+                link_count =
+                    unsafe { std::ptr::read_unaligned(buf.as_ptr().add(cur).cast::<u32>()) };
+                cur += 4;
+            }
+
+            let mut alloc_size: u64 = 0;
+            if (returned.fileattr & ATTR_FILE_ALLOCSIZE) != 0 {
+                if cur + 8 > entry_end {
+                    return false;
+                }
+                let sz = unsafe { std::ptr::read_unaligned(buf.as_ptr().add(cur).cast::<i64>()) };
+                if sz > 0 {
+                    alloc_size = sz as u64;
+                }
+            }
+
+            if obj_type == VDIR {
+                if !name_bytes.is_empty() && name_bytes != b"." && name_bytes != b".." {
+                    if mtime_secs > *newest_mtime_secs {
+                        *newest_mtime_secs = mtime_secs;
+                    }
+                    on_subdir(dir.join(OsStr::from_bytes(name_bytes)));
+                }
+            } else if obj_type == VREG {
+                if name_bytes != b".DS_Store" && mtime_secs > *newest_mtime_secs {
+                    *newest_mtime_secs = mtime_secs;
+                }
+                if (flags & SF_DATALESS) == 0 {
+                    let should_count = if link_count > 1 && file_id != 0 {
+                        seen_inodes.insert(dev_id, file_id)
+                    } else {
+                        true
+                    };
+                    if should_count {
+                        *total_bytes = total_bytes.saturating_add(alloc_size);
+                    }
+                }
+            }
+
+            offset = entry_end;
+        }
     }
 }
 
@@ -920,17 +1376,24 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn hardlinked_files_are_deduplicated_in_dir_stats() {
+    fn hardlinked_files_and_nested_dirs_are_measured_accurately() {
         let root = make_temp_dir("clean-my-code-hardlink");
+        fs::create_dir_all(root.join("sub/deep")).unwrap();
         let a = root.join("a.bin");
-        let b = root.join("b.bin");
+        let b = root.join("sub/deep/b.bin");
+        let c = root.join("sub/c.bin");
         fs::write(&a, vec![42u8; 32 * 1024]).unwrap();
         fs::hard_link(&a, &b).unwrap();
+        fs::write(&c, vec![7u8; 16 * 1024]).unwrap();
 
-        let single_stats = dir_stats(&a).unwrap();
+        let a_stats = dir_stats(&a).unwrap();
+        let c_stats = dir_stats(&c).unwrap();
         let combined_stats = dir_stats(&root).unwrap();
-        assert!(single_stats.size_bytes >= 32 * 1024);
-        assert_eq!(combined_stats.size_bytes, single_stats.size_bytes);
+        assert!(a_stats.size_bytes >= 32 * 1024);
+        assert_eq!(
+            combined_stats.size_bytes,
+            a_stats.size_bytes + c_stats.size_bytes
+        );
 
         let _ = fs::remove_dir_all(root);
     }

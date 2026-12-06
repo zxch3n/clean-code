@@ -103,7 +103,16 @@ Scan-only report (no TUI):
 
 ```bash
 clean-my-code scan
+clean-my-code scan --summary
+clean-my-code scan --sort age --top 20 --older-than 7
 clean-my-code scan --json
+```
+
+Inspect discovered scan roots & environment diagnostics:
+
+```bash
+clean-my-code roots
+clean-my-code roots --json
 ```
 
 Add artifact dir names or simple `prefix*` / `*suffix` patterns (repeatable):
@@ -123,6 +132,10 @@ Run `clean-my-code --help` for the full CLI reference.
 ### CLI cleanup (no TUI)
 
 ```bash
+# One-flag preset cleanup for non-active agent worktrees & /tmp older than 1 day
+clean-my-code clean --preset ephemeral-1d --dry-run
+clean-my-code clean --preset ephemeral-1d --yes
+
 # Preview agent/tmp artifacts older than 1 day without deleting
 clean-my-code --source agents --source tmp clean --older-than 1 --dry-run
 
@@ -150,18 +163,20 @@ code; earlier successful deletions are not rolled back.
 
 ## TUI keybindings
 
-- `↑` / `↓` (`j` / `k`, `PgUp` / `PgDn`): move cursor
-- `←` / `→` (`h` / `l` / `f`): switch source scope filter (`All`, `cwd`, `gemini`, `lody`, `tmp`, ...)
-- `Space`: toggle selection on highlighted repo (can manually override `[active]`)
+- `↑` / `↓` (`j` / `k`, `g` / `G`, `PgUp` / `PgDn`, mouse wheel & click): navigate workspaces or artifacts
+- `←` / `→` (`h` / `l` / `f`): switch source scope filter (`All`, `cwd`, `lody`, `gemini`, `tmp`, ...)
+- `/`: live multi-term search across repo name, path, branch, source, and artifact dirs
+- `Space`: toggle selection on highlighted repo (or individual artifact when Inspector is focused)
+- `i`: focus the right-hand Inspector artifact list to toggle individual dirs inside a repo
 - `1`: select non-active agent/tmp repos `>= 1d` old (in current view)
 - `2`: select non-active agent/tmp repos `>= 7d` old (in current view)
 - `3`: select non-active repos `>= 180d` old (in current view)
-- `a`: select all non-active repos in current view
-- `n`: clear selection in current view
-- `Tab`: cycle sort (`size` / `age` / `source`)
-- `r`: re-sort live list (if frozen during interaction)
-- `Enter`: review per-source breakdown and confirm deletion
-- `q` / `Esc`: quit
+- `a` / `n`: select all non-active / clear all in current view
+- `Tab` / `r`: cycle sort (`size` / `age` / `source`) · `r` re-sorts frozen live scan
+- `o` / `c`: reveal highlighted repo in Finder/file manager · copy full path to clipboard
+- `Enter`: review per-source breakdown & largest targets, then confirm deletion
+- `?`: toggle full keybinding help overlay
+- `q` / `Esc`: quit (or exit artifact focus / clear active search)
 
 ## Default artifact patterns
 
