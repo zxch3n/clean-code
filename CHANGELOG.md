@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.3](https://github.com/zxch3n/offcut/compare/v0.4.2...v0.4.3) (2026-12-07)
+
+
+### Features
+
+* **dist:** switch npm to optionalDependencies, add SKILL.md, checksums, binstall, and Homebrew tap ([8dd03e1](https://github.com/zxch3n/offcut/commit/8dd03e1c9ab7274da842880bd7249bb595d88beb))
+
+
+### Bug Fixes
+
+* **dist:** use scoped @rem2018/offcut-win32-x64-msvc for Windows npm binary ([bdc50ac](https://github.com/zxch3n/offcut/commit/bdc50aca211d47237b74884bcf6a41bd2cc4230c))
+
 ## [0.4.2](https://github.com/zxch3n/offcut/compare/v0.4.1...v0.4.2) (2026-12-07)
 
 
