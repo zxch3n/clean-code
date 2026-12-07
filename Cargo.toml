@@ -2,7 +2,15 @@
 name = "offcut"
 version = "0.4.2"
 edition = "2024"
-exclude = ["npm/", "docs/"]
+description = "Safely free disk space by cleaning old node_modules, target/, and other Git-ignored build folders across your repos and AI agent workspaces."
+repository = "https://github.com/zxch3n/offcut"
+homepage = "https://github.com/zxch3n/offcut"
+exclude = ["npm/", "docs/", "skills/"]
+
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/offcut-v{ version }-{ target }{ binary-ext }"
+pkg-fmt = "bin"
+bin-dir = "offcut-v{ version }-{ target }{ binary-ext }"
 
 [dependencies]
 anyhow = "1"

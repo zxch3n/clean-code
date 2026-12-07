@@ -6,17 +6,15 @@
   "bin": {
     "offcut": "bin/offcut.js"
   },
-  "scripts": {
-    "postinstall": "node scripts/install.js"
-  },
-  "dependencies": {
-    "http-proxy-agent": "^7.0.2",
-    "https-proxy-agent": "^7.0.2",
-    "proxy-from-env": "^1.1.0"
+  "optionalDependencies": {
+    "offcut-darwin-arm64": "0.4.2",
+    "offcut-darwin-x64": "0.4.2",
+    "offcut-linux-arm64-gnu": "0.4.2",
+    "offcut-linux-x64-gnu": "0.4.2",
+    "offcut-win32-x64-msvc": "0.4.2"
   },
   "files": [
     "bin/",
-    "scripts/",
     "README.md"
   ],
   "repository": {

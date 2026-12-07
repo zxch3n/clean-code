@@ -12,6 +12,31 @@
           "type": "json",
           "path": "npm/package.json",
           "jsonpath": "$.version"
+        },
+        {
+          "type": "json",
+          "path": "npm/package.json",
+          "jsonpath": "$.optionalDependencies.offcut-darwin-arm64"
+        },
+        {
+          "type": "json",
+          "path": "npm/package.json",
+          "jsonpath": "$.optionalDependencies.offcut-darwin-x64"
+        },
+        {
+          "type": "json",
+          "path": "npm/package.json",
+          "jsonpath": "$.optionalDependencies.offcut-linux-arm64-gnu"
+        },
+        {
+          "type": "json",
+          "path": "npm/package.json",
+          "jsonpath": "$.optionalDependencies.offcut-linux-x64-gnu"
+        },
+        {
+          "type": "json",
+          "path": "npm/package.json",
+          "jsonpath": "$.optionalDependencies.offcut-win32-x64-msvc"
         }
       ]
     }

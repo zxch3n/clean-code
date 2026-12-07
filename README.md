@@ -38,21 +38,19 @@ If you use Rust, Node.js, Python, or AI coding agents (Claude Code, Codex, Curso
 
 ## Install
 
-Run without installing (downloads a prebuilt binary from [GitHub Releases](https://github.com/zxch3n/offcut/releases), built by [release.yml](.github/workflows/release.yml) and published to npm with Sigstore provenance):
+Run without installing (prebuilt binaries are shipped via platform-specific npm `optionalDependencies` with zero `postinstall` scripts, built by [release.yml](.github/workflows/release.yml) and published with Sigstore provenance + SHA-256 `checksums.txt` on [GitHub Releases](https://github.com/zxch3n/offcut/releases)):
 
 ```bash
 npx offcut
 ```
 
-Install globally via npm:
+Or install globally via npm, Homebrew, or Cargo:
 
 ```bash
 npm i -g offcut
-```
-
-Or build from source (Rust required):
-
-```bash
+# or Homebrew (macOS / Linux)
+brew install zxch3n/tap/offcut
+# or build from source (Rust required)
 cargo install --git https://github.com/zxch3n/offcut
 ```
 
@@ -65,7 +63,13 @@ offcut update
 
 ## Let your AI agent clean your disk
 
-Copy and paste this prompt to your AI coding agent (Claude Code, Codex, Cursor, Lody, Gemini CLI, etc.):
+Install the built-in [Agent Skill](skills/offcut/SKILL.md) into Claude Code, Cursor, Codex, or Gemini CLI with one command:
+
+```bash
+npx skills add zxch3n/offcut
+```
+
+Or copy and paste this prompt directly to your AI coding agent:
 
 ```text
 Use `offcut` to scan and safely clean old, Git-ignored build folders (like `target/`, `node_modules/`, `.next/`, `build/`, `.venv/`) across my code repositories, AI coding agent worktrees, and `/tmp`.

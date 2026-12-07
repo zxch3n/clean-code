@@ -42,12 +42,12 @@ offcut update
 
 ## Supported Platforms
 
-Prebuilt Rust binaries are downloaded automatically on install from [GitHub Releases](https://github.com/zxch3n/offcut/releases):
+Prebuilt Rust binaries are installed automatically via platform-specific `optionalDependencies` (no `postinstall` scripts — works out of the box with `npm`, `pnpm v10+`, `Bun`, and `--ignore-scripts`):
 
 - macOS: `arm64`, `x64`
 - Linux (glibc <= 2.36): `x64`, `arm64`
 - Windows: `x64`
 
-Requires Node.js >= 14 and `git` on `PATH`. Set `OFFCUT_DOWNLOAD_BASE` to use a custom release mirror.
+Requires Node.js >= 14 and `git` on `PATH`. Set `OFFCUT_BINARY` to override the binary path.
 
-Full documentation, TUI keybindings, and a copy-paste AI agent cleanup prompt are on GitHub: https://github.com/zxch3n/offcut
+Full documentation, Homebrew tap (`brew install zxch3n/tap/offcut`), TUI keybindings, and the built-in AI agent skill (`npx skills add zxch3n/offcut`) are on GitHub: https://github.com/zxch3n/offcut
