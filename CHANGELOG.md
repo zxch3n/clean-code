@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.2](https://github.com/zxch3n/offcut/compare/v0.4.1...v0.4.2) (2026-12-07)
+
+
+### Performance Improvements
+
+* **clean:** parallelize deletion with batched git checks and directory sharding ([c177761](https://github.com/zxch3n/offcut/commit/c177761a82183f69d52376cfe85d0535ae26c76c))
+
 ## [0.4.1](https://github.com/zxch3n/offcut/compare/v0.4.0...v0.4.1) (2026-12-07)
 
 

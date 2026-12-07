@@ -1,6 +1,6 @@
 {
   "name": "offcut",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "Safely free disk space by cleaning old node_modules, target/, and other Git-ignored build folders across your repos and AI agent workspaces.",
   "license": "UNLICENSED",
   "bin": {
