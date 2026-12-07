@@ -189,6 +189,7 @@ struct CommonArgs {
     #[arg(long = "exclude", global = true, value_name = "PATH")]
     excludes: Vec<PathBuf>,
 
+    /// Rayon worker threads for scanning and deletion (default: auto).
     #[arg(long, global = true, value_name = "N")]
     threads: Option<usize>,
 
@@ -501,7 +502,7 @@ fn run_with_cli(cli: Cli) -> Result<()> {
                 let now = SystemTime::now();
                 let active_ctx = ActiveContext::capture();
                 let reports = collect_reports(&plan, &matcher, &active_ctx, now, !args.json);
-                run_clean(&plan, reports, &args, now, use_color)
+                run_clean(&plan, reports, &args, now, use_color, cli.common.threads)
             };
             run_with_threads(cli.common.threads, run_task)
         }
@@ -678,6 +679,7 @@ fn run_clean(
     args: &CleanArgs,
     now: SystemTime,
     use_color: bool,
+    worker_threads: Option<usize>,
 ) -> Result<()> {
     let skipped_active = if !args.include_active {
         reports
@@ -791,6 +793,7 @@ fn run_clean(
     let summary = execute_delete_with_progress(
         &targets,
         args.dry_run,
+        worker_threads,
         || false,
         |progress| {
             if show_delete_bar {
@@ -857,13 +860,14 @@ fn run_clean(
         }
         if let Some(count) = summary.macos_local_snapshots {
             println!(
-                "Note: detected {count} macOS Time Machine local snapshot(s) that may still hold reclaimed blocks. Run `tmutil thinlocalsnapshots / 999999999999 4` to reclaim immediately."
+                "Note: detected {count} macOS Time Machine local snapshot(s) that may still hold reclaimed blocks."
             );
+            println!("Reclaim space now:");
+            println!("  tmutil thinlocalsnapshots / 999999999999 4");
         }
         if summary.deleted_node_modules_bytes >= 500 * 1024 * 1024 {
-            println!(
-                "Tip: if you use pnpm, run `pnpm store prune` to reclaim unreferenced global store packages."
-            );
+            println!("Tip: if you use pnpm, reclaim unreferenced global store packages:");
+            println!("  pnpm store prune");
         }
         for (path, err) in &summary.errors {
             eprintln!("error: {}: {err:#}", path.display());

@@ -17,9 +17,21 @@ use crate::{
     sources::SourceKind,
 };
 
-/// Directories at or above this size are sharded across worker threads by
-/// fanning out their top-level (and, when sparse, second-level) subdirectories.
+/// On Unix, directories at or above this size use the parallel deletion walker.
+#[cfg(unix)]
 const SHARD_THRESHOLD_BYTES: u64 = 16 * 1024 * 1024;
+/// Directory trees with at least this many entries are deleted with the
+/// parallel walker even when their physical size is small (hardlinked `pnpm`
+/// `node_modules` trees can report almost zero deduplicated bytes while still
+/// containing hundreds of thousands of entries).
+#[cfg(unix)]
+const SHARD_THRESHOLD_ENTRIES: u64 = 2_000;
+/// Within one directory, unlink files concurrently once there are this many.
+#[cfg(unix)]
+const FILE_PARALLEL_THRESHOLD: usize = 32;
+/// Bound memory on directories with millions of files by flushing in batches.
+#[cfg(unix)]
+const FILE_BATCH_SIZE: usize = 512;
 
 #[derive(Debug, Clone)]
 pub struct DeleteTarget {
@@ -27,6 +39,7 @@ pub struct DeleteTarget {
     pub repo_root: PathBuf,
     pub path: PathBuf,
     pub planned_bytes: u64,
+    pub planned_entries: u64,
     pub require_owner_uid: bool,
 }
 
@@ -69,6 +82,7 @@ where
                 repo_root: report.repo_root.clone(),
                 path: artifact.path.clone(),
                 planned_bytes: artifact.stats.size_bytes,
+                planned_entries: artifact.stats.entries,
                 require_owner_uid: report.require_owner_uid,
             });
         }
@@ -80,14 +94,19 @@ where
 
 /// Choose a bounded concurrency level for filesystem deletions.
 ///
-/// On macOS APFS, high thread counts (>8) contend on the container metadata
-/// lock and regress throughput; 6-8 workers hit the sweet spot.
-fn delete_worker_count() -> usize {
+/// Deleting a metadata-heavy tree is not CPU-bound: on APFS, too many workers
+/// contend on the container metadata lock and regress wall-clock throughput
+/// (benchmarked on 300k files: 4 workers ~7.3s, 8 workers ~10s, 12 workers ~17s).
+/// Keep the default modest, and let `--threads` override it for unusual setups.
+fn delete_worker_count(requested: Option<usize>) -> usize {
+    if let Some(n) = requested {
+        return n.max(1);
+    }
     let cpus = thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4);
     #[cfg(target_os = "macos")]
-    let cap = 8usize;
+    let cap = 4usize;
     #[cfg(not(target_os = "macos"))]
     let cap = 12usize;
     cpus.clamp(2, cap)
@@ -105,6 +124,7 @@ enum TargetOutcome {
 pub fn execute_delete_with_progress<C, F>(
     targets: &[DeleteTarget],
     dry_run: bool,
+    worker_threads: Option<usize>,
     should_cancel: C,
     mut on_progress: F,
 ) -> DeleteSummary
@@ -205,7 +225,7 @@ where
     }
 
     let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(delete_worker_count())
+        .num_threads(delete_worker_count(worker_threads))
         .build()
         .ok();
 
@@ -282,6 +302,7 @@ where
                                 match remove_dir_all_fast(
                                     &target.path,
                                     target.planned_bytes,
+                                    target.planned_entries,
                                     cancel_ref,
                                 ) {
                                     Ok(RemoveStatus::Removed) => TargetOutcome::Deleted {
@@ -342,120 +363,152 @@ enum RemoveStatus {
     Canceled,
 }
 
-/// Removes a directory tree quickly by sharding large directories across Rayon
-/// worker threads while preserving symlink safety (`entry.file_type()` never
-/// follows symlinks, and `fs::remove_dir_all` uses `openat`/`unlinkat`).
+/// Removes a directory tree quickly by walking it recursively on a Rayon pool.
+///
+/// Deletion cost is dominated by the number of directory entries, not by their
+/// physical size: hardlink-deduplicated `pnpm` trees can report almost zero
+/// bytes while still containing hundreds of thousands of entries. We therefore
+/// use the entry count from the scan to decide when the parallel walker is worth
+/// its overhead, and parallelize both sibling directories and large groups of
+/// files inside a single directory.
+///
+/// Symlink safety is preserved by only trusting `DirEntry::file_type()` (which
+/// reports the link itself, never its target) and unlinking non-directories.
 fn remove_dir_all_fast<C: Fn() -> bool + Sync>(
     root: &Path,
     planned_bytes: u64,
+    planned_entries: u64,
     should_cancel: &C,
 ) -> io::Result<RemoveStatus> {
+    #[cfg(not(unix))]
+    let _ = (planned_bytes, planned_entries);
+
     if should_cancel() {
         return Ok(RemoveStatus::Canceled);
     }
 
-    if planned_bytes < SHARD_THRESHOLD_BYTES {
-        return match fs::remove_dir_all(root) {
+    #[cfg(unix)]
+    if planned_bytes >= SHARD_THRESHOLD_BYTES || planned_entries >= SHARD_THRESHOLD_ENTRIES {
+        return match remove_tree_parallel(root, should_cancel) {
             Ok(()) => Ok(RemoveStatus::Removed),
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => Ok(RemoveStatus::Canceled),
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(RemoveStatus::NotFound),
             Err(err) => Err(err),
         };
     }
 
-    let shards = match collect_delete_shards(root) {
-        Ok(shards) => shards,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(RemoveStatus::NotFound),
-        Err(err) => return Err(err),
-    };
-
-    if shards.len() > 1 {
-        let first_err: Option<io::Error> = shards
-            .par_iter()
-            .filter_map(|shard| {
-                if should_cancel() {
-                    return None;
-                }
-                match fs::remove_dir_all(shard) {
-                    Ok(()) => None,
-                    Err(err) if err.kind() == io::ErrorKind::NotFound => None,
-                    Err(err) => Some(err),
-                }
-            })
-            .find_any(|_| true);
-
-        if let Some(err) = first_err {
-            return Err(err);
-        }
-        if should_cancel() {
-            return Ok(RemoveStatus::Canceled);
-        }
-    }
-
     match fs::remove_dir_all(root) {
         Ok(()) => Ok(RemoveStatus::Removed),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(RemoveStatus::Removed),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(RemoveStatus::NotFound),
         Err(err) => Err(err),
     }
 }
 
-/// Collects real subdirectory shards from `root` (and 1 level deeper if `root`
-/// has few immediate subdirectories, such as Rust `target/{debug,release}` or
-/// scoped `node_modules/@scope`). Immediate files/symlinks are unlinked in place
-/// without ever following symlinks.
-fn collect_delete_shards(root: &Path) -> io::Result<Vec<PathBuf>> {
-    let mut level1_dirs = Vec::new();
-    for entry in fs::read_dir(root)? {
-        let entry = match entry {
-            Ok(e) => e,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(err),
-        };
-        let ft = match entry.file_type() {
-            Ok(ft) => ft,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
-            Err(err) => return Err(err),
-        };
-        let path = entry.path();
-        if ft.is_dir() && !ft.is_symlink() {
-            level1_dirs.push(path);
-        } else {
-            let _ = fs::remove_file(&path);
+#[cfg(unix)]
+fn remove_tree_parallel<C: Fn() -> bool + Sync>(root: &Path, should_cancel: &C) -> io::Result<()> {
+    // Let the caller distinguish "root vanished before we started" (skip)
+    // from "a child vanished while deleting" (safe to ignore).
+    let meta = fs::symlink_metadata(root)?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        // Never follow a symlink. Verified targets are directories, but a race
+        // must not turn this into "delete whatever the link points at".
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "refusing to delete non-directory path",
+        ));
+    }
+    remove_dir_tree(root, should_cancel)
+}
+
+#[cfg(unix)]
+fn remove_dir_tree<C: Fn() -> bool + Sync>(dir: &Path, should_cancel: &C) -> io::Result<()> {
+    if should_cancel() {
+        return Err(canceled_error());
+    }
+
+    let mut subdirs = Vec::new();
+    let mut files = Vec::new();
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err),
+    };
+
+    for entry in entries {
+        if should_cancel() {
+            return Err(canceled_error());
         }
-    }
-
-    // If there are already plenty of top-level subdirs (e.g. flat node_modules),
-    // sharding level 1 directly gives great parallelism with minimal overhead.
-    if level1_dirs.len() > 8 || level1_dirs.is_empty() {
-        return Ok(level1_dirs);
-    }
-
-    // Otherwise (e.g. `target/debug`, `target/release`), expand one more level
-    // so `deps/`, `incremental/`, `build/`, etc. delete concurrently.
-    let mut level2_dirs = Vec::new();
-    for dir in level1_dirs {
-        let Ok(read_dir) = fs::read_dir(&dir) else {
-            level2_dirs.push(dir);
-            continue;
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(err),
         };
-        let mut child_dirs = Vec::new();
-        for entry in read_dir.flatten() {
-            let Ok(ft) = entry.file_type() else {
-                continue;
-            };
-            let path = entry.path();
-            if ft.is_dir() && !ft.is_symlink() {
-                child_dirs.push(path);
-            } else {
-                let _ = fs::remove_file(&path);
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(err),
+        };
+        if file_type.is_dir() && !file_type.is_symlink() {
+            subdirs.push(entry.path());
+        } else {
+            files.push(entry.path());
+            if files.len() >= FILE_BATCH_SIZE {
+                remove_file_batch(&mut files, should_cancel)?;
             }
         }
-        if child_dirs.is_empty() {
-            level2_dirs.push(dir);
-        } else {
-            level2_dirs.extend(child_dirs);
+    }
+    remove_file_batch(&mut files, should_cancel)?;
+
+    if subdirs.len() > 1 {
+        subdirs
+            .par_iter()
+            .try_for_each(|path| remove_dir_tree(path, should_cancel))?;
+    } else {
+        for path in &subdirs {
+            remove_dir_tree(path, should_cancel)?;
         }
     }
-    Ok(level2_dirs)
+
+    match fs::remove_dir(dir) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+#[cfg(unix)]
+fn remove_file_batch<C: Fn() -> bool + Sync>(
+    files: &mut Vec<PathBuf>,
+    should_cancel: &C,
+) -> io::Result<()> {
+    if files.len() >= FILE_PARALLEL_THRESHOLD {
+        files
+            .par_iter()
+            .try_for_each(|path| remove_one_file(path, should_cancel))?;
+    } else {
+        for path in files.iter() {
+            remove_one_file(path, should_cancel)?;
+        }
+    }
+    files.clear();
+    Ok(())
+}
+
+#[cfg(unix)]
+fn remove_one_file<C: Fn() -> bool + Sync>(path: &Path, should_cancel: &C) -> io::Result<()> {
+    if should_cancel() {
+        return Err(canceled_error());
+    }
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+#[cfg(unix)]
+fn canceled_error() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, "deletion canceled")
 }
 
 fn emit_progress<F: FnMut(DeleteProgress)>(
@@ -519,6 +572,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn entry_count_triggers_parallel_delete_even_for_tiny_physical_size() {
+        let base = std::env::temp_dir().join(format!(
+            "offcut-clean-entry-threshold-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let victim = base.join("node_modules");
+        fs::create_dir_all(victim.join(".pnpm/pkg/lib")).unwrap();
+        for i in 0..64 {
+            fs::write(victim.join(format!(".pnpm/pkg/lib/f{i}.js")), b"x").unwrap();
+        }
+
+        let status = remove_dir_all_fast(&victim, 0, SHARD_THRESHOLD_ENTRIES, &|| false).unwrap();
+        assert!(matches!(status, RemoveStatus::Removed));
+        assert!(!victim.exists());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn sharded_delete_removes_nested_tree_without_following_symlinks() {
         let base =
             std::env::temp_dir().join(format!("offcut-clean-shard-test-{}", std::process::id()));
@@ -539,7 +612,7 @@ mod tests {
         #[cfg(unix)]
         std::os::unix::fs::symlink(&outside, victim.join("link_to_outside")).unwrap();
 
-        let status = remove_dir_all_fast(&victim, SHARD_THRESHOLD_BYTES * 2, &|| false).unwrap();
+        let status = remove_dir_all_fast(&victim, 32 * 1024 * 1024, 0, &|| false).unwrap();
         assert!(matches!(status, RemoveStatus::Removed));
         assert!(!victim.exists());
         assert!(outside.join("precious.txt").exists());

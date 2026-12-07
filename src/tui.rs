@@ -43,7 +43,7 @@ use crate::{
         format_semantic_location, middle_truncate,
     },
     report::{RepoReport, build_repo_report},
-    scan::{ArtifactMatcher, ShardedInodeSet, stream_plan_repo_batches},
+    scan::{ArtifactMatcher, DirStats, ShardedInodeSet, stream_plan_repo_batches},
     sources::{ScanPlan, SourceKind},
 };
 
@@ -67,6 +67,7 @@ pub fn run(
     let clean_cancel = Arc::new(AtomicBool::new(false));
     let (mut tx, mut rx) = mpsc::channel::<AppEvent>();
     let mut app = start_fresh_scan(&plan, &matcher, threads, &mut scan_cancel, &mut tx, &mut rx);
+    let mut final_result_lines: Vec<String> = Vec::new();
 
     loop {
         while let Ok(event) = rx.try_recv() {
@@ -82,7 +83,12 @@ pub fn run(
                 Event::Key(key) => {
                     match handle_key(&options, &scan_cancel, &clean_cancel, &tx, &mut app, key)? {
                         Action::Continue => {}
-                        Action::Quit => break,
+                        Action::Quit => {
+                            if matches!(&app.screen, Screen::Result) {
+                                final_result_lines = app.result_lines.clone();
+                            }
+                            break;
+                        }
                         Action::Rescan => {
                             scan_cancel.store(true, Ordering::Relaxed);
                             app = start_fresh_scan(
@@ -106,6 +112,21 @@ pub fn run(
 
     scan_cancel.store(true, Ordering::Relaxed);
     clean_cancel.store(true, Ordering::Relaxed);
+
+    // Leave the alternate screen before printing: terminal text after a TUI is
+    // normally selectable/copyable, unlike content drawn inside the TUI.
+    drop(terminal);
+    if !final_result_lines.is_empty() {
+        println!();
+        println!("Cleanup summary (selectable/copyable):");
+        for line in &final_result_lines {
+            if line.starts_with("Press ") {
+                continue;
+            }
+            println!("{line}");
+        }
+        println!();
+    }
     Ok(())
 }
 
@@ -134,7 +155,7 @@ fn start_fresh_scan(
         tx.clone(),
     );
 
-    App::new(now, plan.attribution_roots.len())
+    App::new(now, plan.attribution_roots.len(), threads)
 }
 
 fn spawn_scan_worker(
@@ -372,7 +393,9 @@ struct App {
     screen: Screen,
     result_lines: Vec<String>,
     status_notice: Option<String>,
+    active_preset: Option<SelectionPreset>,
 
+    delete_threads: Option<usize>,
     scan_started_at: Instant,
     scan_elapsed_final: Option<Duration>,
     scan_checked: usize,
@@ -381,7 +404,7 @@ struct App {
 }
 
 impl App {
-    fn new(now: SystemTime, roots_count: usize) -> Self {
+    fn new(now: SystemTime, roots_count: usize, delete_threads: Option<usize>) -> Self {
         let mut table_state = TableState::default();
         table_state.select(None);
         let mut artifact_table_state = TableState::default();
@@ -402,6 +425,8 @@ impl App {
             screen: Screen::Main,
             result_lines: Vec::new(),
             status_notice: None,
+            active_preset: None,
+            delete_threads,
             scan_started_at: Instant::now(),
             scan_elapsed_final: None,
             scan_checked: 0,
@@ -435,6 +460,13 @@ impl App {
             ScanEvent::Finished => {
                 self.scan_done = true;
                 self.scan_elapsed_final = Some(self.scan_started_at.elapsed());
+                if let Some(preset) = self.active_preset {
+                    let (dirs, repos) = self.selected_totals();
+                    self.status_notice = Some(format!(
+                        "Preset [{}]: selected {dirs} dir(s) in {repos} repo(s)",
+                        preset.label()
+                    ));
+                }
             }
         }
     }
@@ -460,6 +492,7 @@ impl App {
             }
             CleanEvent::Finished { summary, canceled } => {
                 self.screen = Screen::Result;
+                self.status_notice = None;
                 self.result_lines = format_delete_summary(&summary, options.dry_run, canceled);
             }
         }
@@ -474,9 +507,23 @@ impl App {
             return;
         }
 
+        let repo_root = report.repo_root.clone();
         self.items.push(RepoItem::from_report(report));
         self.sort_keep_cursor(options);
         self.ensure_selection_valid(options);
+
+        // A preset pressed while the scan is still streaming should also cover
+        // rows that arrive later, otherwise the final selection silently depends
+        // on how fast the user pressed the key.
+        if let Some(preset) = self.active_preset
+            && let Some(idx) = self
+                .items
+                .iter()
+                .position(|item| item.report.repo_root == repo_root)
+            && self.is_row_visible(&self.items[idx], options)
+        {
+            select_matching_artifacts(&mut self.items[idx], preset, self.now);
+        }
     }
 
     fn sort_keep_cursor(&mut self, options: &TuiOptions) {
@@ -544,6 +591,7 @@ impl App {
         let len = scopes.len() as isize;
         let next_idx = ((current_idx + delta) % len + len) % len;
         self.scope_filter = scopes[next_idx as usize];
+        self.active_preset = None;
         self.status_notice = None;
         self.ensure_selection_valid(options);
     }
@@ -681,6 +729,7 @@ impl App {
         let Some(idx) = self.highlighted_item_index(options) else {
             return;
         };
+        self.active_preset = None;
         self.items[idx].toggle_all();
         self.status_notice = None;
     }
@@ -690,6 +739,7 @@ impl App {
             return;
         };
         let art_idx = self.artifact_table_state.selected().unwrap_or(0);
+        self.active_preset = None;
         self.items[idx].toggle_artifact(art_idx);
         self.status_notice = None;
     }
@@ -698,6 +748,7 @@ impl App {
         let Some(idx) = self.highlighted_item_index(options) else {
             return;
         };
+        self.active_preset = None;
         self.items[idx].set_all_selected(value);
         self.status_notice = None;
     }
@@ -714,6 +765,7 @@ impl App {
         let visible = self.visible_indices(options);
         let mut changed = 0usize;
         let mut skipped_active = 0usize;
+        self.active_preset = None;
 
         for idx in visible {
             if value && self.items[idx].report.is_active() {
@@ -739,48 +791,64 @@ impl App {
 
     fn apply_preset(&mut self, options: &TuiOptions, preset: SelectionPreset) {
         let visible = self.visible_indices(options);
-        let mut matched = 0usize;
+        let mut matched_repos = 0usize;
+        let mut matched_dirs = 0usize;
         let mut skipped_active = 0usize;
 
-        for idx in &visible {
-            self.items[*idx].set_all_selected(false);
+        // Presets are an explicit "replace selection" action. Clear every repo,
+        // including rows hidden by the current search/scope filter, so a stale
+        // hidden selection can never be carried into the confirmation screen
+        // and deleted by accident.
+        for item in &mut self.items {
+            item.set_all_selected(false);
         }
 
+        let now = self.now;
         for idx in visible {
-            let report = &self.items[idx].report;
-            let source_ok = match preset {
-                SelectionPreset::Ephemeral1d | SelectionPreset::Ephemeral7d => {
-                    report.source.is_ephemeral()
-                }
-                SelectionPreset::Any30d => true,
-            };
-            if !source_ok {
-                continue;
-            }
-
-            let min_days = preset.min_days();
-            let age_ok = repo_age_days(report, self.now).is_some_and(|d| d >= min_days);
-            if !age_ok {
-                continue;
-            }
-
-            if report.is_active() {
+            let dirs = select_matching_artifacts(&mut self.items[idx], preset, now);
+            if dirs > 0 {
+                matched_repos += 1;
+                matched_dirs += dirs;
+            } else if self.items[idx].report.is_active() {
                 skipped_active += 1;
-                continue;
             }
-
-            self.items[idx].set_all_selected(true);
-            matched += 1;
         }
 
-        self.status_notice = Some(if skipped_active > 0 {
+        self.active_preset = Some(preset);
+        let in_view = if self.search_query.is_empty() && self.scope_filter.is_none() {
+            ""
+        } else {
+            " in view"
+        };
+        let active_note = if skipped_active > 0 {
+            format!(" (skipped {skipped_active} active)")
+        } else {
+            String::new()
+        };
+        self.status_notice = Some(if self.scan_done {
             format!(
-                "Preset [{}]: selected {matched} repo(s) (skipped {skipped_active} active)",
+                "Preset [{}]: selected {matched_dirs} dir(s) in {matched_repos} repo(s){in_view}{active_note}",
                 preset.label()
             )
         } else {
-            format!("Preset [{}]: selected {matched} repo(s)", preset.label())
+            format!(
+                "Preset [{}] active: {matched_dirs} dir(s) so far{in_view}{active_note}; new matching results are added automatically",
+                preset.label()
+            )
         });
+    }
+
+    fn selected_totals(&self) -> (usize, usize) {
+        let mut dirs = 0usize;
+        let mut repos = 0usize;
+        for item in &self.items {
+            let count = item.selected_count();
+            if count > 0 {
+                repos += 1;
+                dirs += count;
+            }
+        }
+        (dirs, repos)
     }
 
     fn plan_selected_targets(&self, options: &TuiOptions) -> (Vec<DeleteTarget>, ConfirmStats) {
@@ -820,6 +888,7 @@ impl App {
                     repo_root: item.report.repo_root.clone(),
                     path: artifact.path.clone(),
                     planned_bytes: artifact.stats.size_bytes,
+                    planned_entries: artifact.stats.entries,
                     require_owner_uid: item.report.require_owner_uid,
                 });
             }
@@ -858,25 +927,52 @@ struct ConfirmStats {
 
 #[derive(Debug, Clone, Copy)]
 enum SelectionPreset {
-    Ephemeral1d,
-    Ephemeral7d,
-    Any30d,
+    OlderThan1d,
+    OlderThan7d,
+    OlderThan30d,
+}
+
+fn select_matching_artifacts(
+    item: &mut RepoItem,
+    preset: SelectionPreset,
+    now: SystemTime,
+) -> usize {
+    if item.report.is_active() {
+        return 0;
+    }
+    let min_days = preset.min_days();
+    let mut selected_dirs = 0usize;
+    for (artifact, selected) in item
+        .report
+        .artifacts
+        .iter()
+        .zip(item.selected_artifacts.iter_mut())
+    {
+        // Age is evaluated per artifact directory, not per repo: a repo with an
+        // old `node_modules` and a fresh `target` should still contribute its
+        // old directory to a >1d/>7d preset.
+        if artifact_age_days(&artifact.stats, now).is_some_and(|days| days >= min_days) {
+            *selected = true;
+            selected_dirs += 1;
+        }
+    }
+    selected_dirs
 }
 
 impl SelectionPreset {
     fn min_days(self) -> u64 {
         match self {
-            Self::Ephemeral1d => 1,
-            Self::Ephemeral7d => 7,
-            Self::Any30d => 30,
+            Self::OlderThan1d => 1,
+            Self::OlderThan7d => 7,
+            Self::OlderThan30d => 30,
         }
     }
 
     fn label(self) -> &'static str {
         match self {
-            Self::Ephemeral1d => ">1d agent/tmp",
-            Self::Ephemeral7d => ">7d agent/tmp",
-            Self::Any30d => ">30d all",
+            Self::OlderThan1d => ">1d",
+            Self::OlderThan7d => ">7d",
+            Self::OlderThan30d => ">30d",
         }
     }
 }
@@ -1008,6 +1104,18 @@ fn handle_key(
         ScreenKind::Confirm => handle_key_confirm(options, scan_cancel, clean_cancel, tx, app, key),
         ScreenKind::Cleaning => handle_key_cleaning(clean_cancel, app, key),
         ScreenKind::Result => match key.code {
+            KeyCode::Char('c') => {
+                let text = result_copy_text(&app.result_lines);
+                match copy_to_clipboard(&text) {
+                    Ok(()) => {
+                        app.status_notice = Some("Copied to clipboard".to_string());
+                    }
+                    Err(err) => {
+                        app.status_notice = Some(format!("Copy failed: {err}"));
+                    }
+                }
+                Ok(Action::Continue)
+            }
             KeyCode::Char('r') | KeyCode::Char('b') => Ok(Action::Rescan),
             _ => Ok(Action::Quit),
         },
@@ -1065,6 +1173,7 @@ fn handle_key_main(options: &TuiOptions, app: &mut App, key: KeyEvent) -> Result
             KeyCode::Esc => {
                 app.search_active = false;
                 app.search_query.clear();
+                app.active_preset = None;
                 app.ensure_selection_valid(options);
             }
             KeyCode::Enter => {
@@ -1073,14 +1182,17 @@ fn handle_key_main(options: &TuiOptions, app: &mut App, key: KeyEvent) -> Result
             }
             KeyCode::Backspace => {
                 app.search_query.pop();
+                app.active_preset = None;
                 app.ensure_selection_valid(options);
             }
             KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 app.search_query.clear();
+                app.active_preset = None;
                 app.ensure_selection_valid(options);
             }
             KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
                 app.search_query.push(ch);
+                app.active_preset = None;
                 app.ensure_selection_valid(options);
             }
             _ => {}
@@ -1114,9 +1226,9 @@ fn handle_key_main(options: &TuiOptions, app: &mut App, key: KeyEvent) -> Result
         KeyCode::Left | KeyCode::Char('h') => app.cycle_scope(options, -1),
         KeyCode::Right | KeyCode::Char('l') | KeyCode::Char('f') => app.cycle_scope(options, 1),
         KeyCode::Char(' ') => app.toggle_current(options),
-        KeyCode::Char('1') => app.apply_preset(options, SelectionPreset::Ephemeral1d),
-        KeyCode::Char('2') => app.apply_preset(options, SelectionPreset::Ephemeral7d),
-        KeyCode::Char('3') => app.apply_preset(options, SelectionPreset::Any30d),
+        KeyCode::Char('1') => app.apply_preset(options, SelectionPreset::OlderThan1d),
+        KeyCode::Char('2') => app.apply_preset(options, SelectionPreset::OlderThan7d),
+        KeyCode::Char('3') => app.apply_preset(options, SelectionPreset::OlderThan30d),
         KeyCode::Char('a') => app.select_visible(options, true),
         KeyCode::Char('n') => app.select_visible(options, false),
         KeyCode::Tab => app.toggle_sort_mode(options),
@@ -1196,6 +1308,7 @@ fn handle_key_confirm(
             spawn_clean_worker(
                 targets.clone(),
                 options.dry_run,
+                app.delete_threads,
                 Arc::clone(clean_cancel),
                 tx.clone(),
             );
@@ -1883,9 +1996,9 @@ fn render_help_modal(frame: &mut Frame) {
             "i",
             "Inspect repo details (path, git, status & individual artifacts)",
         ),
-        key("1", "Preset: non-active agent/tmp repos >= 1 day old"),
-        key("2", "Preset: non-active agent/tmp repos >= 7 days old"),
-        key("3", "Preset: non-active repos (any source) >= 30 days old"),
+        key("1", "Select non-active artifact dirs >= 1 day old"),
+        key("2", "Select non-active artifact dirs >= 7 days old"),
+        key("3", "Select non-active artifact dirs >= 30 days old"),
         key("a / n", "Select all non-active / clear all in current view"),
         Line::from(""),
         Line::from(Span::styled(
@@ -1895,7 +2008,10 @@ fn render_help_modal(frame: &mut Frame) {
                 .add_modifier(Modifier::BOLD),
         )),
         key("o", "Reveal highlighted repo in Finder / file manager"),
-        key("c", "Copy full repo path to clipboard"),
+        key(
+            "c",
+            "Copy full repo path to clipboard (result screen: copy summary)",
+        ),
         key(
             "Enter",
             "Review per-source confirmation & clean selected artifacts",
@@ -2152,7 +2268,7 @@ fn render_result(frame: &mut Frame, app: &App) {
     let popup = centered_rect(84, 66, area);
     frame.render_widget(Clear, popup);
 
-    let text: Vec<Line<'_>> = app
+    let mut text: Vec<Line<'_>> = app
         .result_lines
         .iter()
         .map(|line| {
@@ -2173,6 +2289,18 @@ fn render_result(frame: &mut Frame, app: &App) {
             }
         })
         .collect();
+
+    text.push(Line::from(""));
+    text.push(Line::from(Span::styled(
+        " c copy command(s)/summary  ·  r rescan  ·  any other key exit",
+        Style::default().fg(Color::DarkGray),
+    )));
+    if let Some(notice) = &app.status_notice {
+        text.push(Line::from(Span::styled(
+            format!(" {notice}"),
+            Style::default().fg(Color::LightGreen),
+        )));
+    }
 
     frame.render_widget(
         Paragraph::new(Text::from(text))
@@ -2226,18 +2354,14 @@ fn format_delete_summary(summary: &DeleteSummary, dry_run: bool, canceled: bool)
         lines.push(format!(
             "Note: {count} macOS Time Machine local snapshot(s) detected — they may still hold reclaimed blocks."
         ));
-        lines.push(
-            "Run `tmutil thinlocalsnapshots / 999999999999 4` to reclaim space immediately."
-                .to_string(),
-        );
+        lines.push("Reclaim space now:".to_string());
+        lines.push("  tmutil thinlocalsnapshots / 999999999999 4".to_string());
     }
 
     if summary.deleted_node_modules_bytes >= 500 * 1024 * 1024 {
         lines.push(String::new());
-        lines.push(
-            "Tip: if you use pnpm, run `pnpm store prune` to reclaim unreferenced store packages."
-                .to_string(),
-        );
+        lines.push("Tip: if you use pnpm, reclaim unreferenced store packages:".to_string());
+        lines.push("  pnpm store prune".to_string());
     }
 
     if !summary.errors.is_empty() {
@@ -2266,6 +2390,30 @@ fn reveal_in_file_manager(path: &Path) -> Result<()> {
     } else {
         anyhow::bail!("file manager exited with {status}")
     }
+}
+
+/// Copies just the suggested commands when there are any (lines indented with
+/// two spaces), otherwise the full cleanup summary. This keeps `c` immediately
+/// pasteable into a shell instead of copying prose wrapped around backticks.
+fn result_copy_text(lines: &[String]) -> String {
+    let commands: Vec<&str> = lines
+        .iter()
+        .filter(|line| line.starts_with("  ") && !line.trim().is_empty())
+        .map(String::as_str)
+        .collect();
+    if !commands.is_empty() {
+        return commands
+            .iter()
+            .map(|line| line.trim())
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+    lines
+        .iter()
+        .filter(|line| !line.starts_with("Press "))
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn copy_to_clipboard(text: &str) -> Result<()> {
@@ -2317,8 +2465,8 @@ fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
     horizontal[1]
 }
 
-fn repo_age_days(report: &RepoReport, now: SystemTime) -> Option<u64> {
-    let newest = report.newest_mtime?;
+fn artifact_age_days(stats: &DirStats, now: SystemTime) -> Option<u64> {
+    let newest = stats.newest_mtime?;
     now.duration_since(newest)
         .ok()
         .map(|d| d.as_secs() / (24 * 60 * 60))
@@ -2406,6 +2554,7 @@ fn help_line() -> Line<'static> {
 fn spawn_clean_worker(
     targets: Vec<DeleteTarget>,
     dry_run: bool,
+    worker_threads: Option<usize>,
     cancel: Arc<AtomicBool>,
     tx: mpsc::Sender<AppEvent>,
 ) {
@@ -2416,6 +2565,7 @@ fn spawn_clean_worker(
         let summary = execute_delete_with_progress(
             &targets,
             dry_run,
+            worker_threads,
             || cancel.load(Ordering::Relaxed),
             |progress| {
                 last_processed = progress.processed;
@@ -2425,6 +2575,7 @@ fn spawn_clean_worker(
                     repo_root: PathBuf::new(),
                     path: PathBuf::new(),
                     planned_bytes: 0,
+                    planned_entries: 0,
                     require_owner_uid: false,
                 });
 
@@ -2496,6 +2647,7 @@ mod tests {
                     stats: DirStats {
                         size_bytes: bytes,
                         newest_mtime: Some(mtime),
+                        entries: 1,
                     },
                 },
                 ArtifactRecord {
@@ -2503,6 +2655,7 @@ mod tests {
                     stats: DirStats {
                         size_bytes: bytes / 10,
                         newest_mtime: Some(mtime),
+                        entries: 1,
                     },
                 },
             ],
@@ -2520,7 +2673,7 @@ mod tests {
             min_size_bytes: 1024,
             dry_run: true,
         };
-        let mut app = App::new(now, 3);
+        let mut app = App::new(now, 3, None);
 
         app.insert_repo(
             &options,
@@ -2551,7 +2704,7 @@ mod tests {
         assert!(app.items.iter().all(|i| !i.is_any_selected()));
 
         // Preset 3 (>30d all)
-        app.apply_preset(&options, SelectionPreset::Any30d);
+        app.apply_preset(&options, SelectionPreset::OlderThan30d);
         let selected_30d: Vec<PathBuf> = app
             .items
             .iter()
@@ -2560,8 +2713,8 @@ mod tests {
             .collect();
         assert_eq!(selected_30d, vec![PathBuf::from("/code/old")]);
 
-        // Preset 1 (>1d agent/tmp)
-        app.apply_preset(&options, SelectionPreset::Ephemeral1d);
+        // Preset 1 (>1d across all sources)
+        app.apply_preset(&options, SelectionPreset::OlderThan1d);
         let selected: Vec<PathBuf> = app
             .items
             .iter()
@@ -2570,7 +2723,11 @@ mod tests {
             .collect();
         assert_eq!(
             selected,
-            vec![PathBuf::from("/gemini/wt1"), PathBuf::from("/codex/wt2")]
+            vec![
+                PathBuf::from("/gemini/wt1"),
+                PathBuf::from("/codex/wt2"),
+                PathBuf::from("/code/old")
+            ]
         );
 
         // Search filter narrows visible items and supports per-artifact partial toggle via Inspector modal.
@@ -2590,13 +2747,159 @@ mod tests {
     }
 
     #[test]
+    fn follow_up_commands_are_plain_pasteable_lines() {
+        let summary = DeleteSummary {
+            planned_paths: 1,
+            planned_bytes: 1,
+            deleted_paths: 1,
+            deleted_bytes: 600 * 1024 * 1024,
+            deleted_node_modules_bytes: 600 * 1024 * 1024,
+            macos_local_snapshots: Some(2),
+            ..DeleteSummary::default()
+        };
+        let lines = format_delete_summary(&summary, false, false);
+        let copied = result_copy_text(&lines);
+        assert_eq!(
+            copied,
+            "tmutil thinlocalsnapshots / 999999999999 4\npnpm store prune"
+        );
+        assert!(
+            !copied.contains('`'),
+            "copied commands must not include markdown backticks"
+        );
+    }
+
+    #[test]
+    fn result_copy_text_keeps_summary_and_drops_exit_hint() {
+        let lines = vec![
+            "planned: 1 dirs, est. reclaim 1.0 GiB".to_string(),
+            "Tip: if you use pnpm, reclaim unreferenced store packages:".to_string(),
+            "  pnpm store prune".to_string(),
+            "Press 'r' to rescan, or any other key to exit.".to_string(),
+        ];
+        assert_eq!(result_copy_text(&lines), "pnpm store prune");
+
+        let summary_only = vec![
+            "planned: 1 dirs, est. reclaim 1.0 GiB".to_string(),
+            "deleted: 1 dirs, removed 1.0 GiB".to_string(),
+            "Press 'r' to rescan, or any other key to exit.".to_string(),
+        ];
+        let copied = result_copy_text(&summary_only);
+        assert!(copied.contains("planned:"));
+        assert!(!copied.contains("Press 'r'"));
+    }
+
+    #[test]
+    fn preset_selects_by_artifact_age_and_clears_hidden_selection() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(400 * 86_400);
+        let options = TuiOptions {
+            min_size_bytes: 1024,
+            dry_run: true,
+        };
+        let mut app = App::new(now, 1, None);
+
+        // Old `target` + freshly installed `node_modules` in the same repo.
+        let mut mixed = make_report(SourceKind::Gemini, "/gemini/mixed", 10_000, 10, now, vec![]);
+        mixed.artifacts[1].stats.newest_mtime = Some(now - Duration::from_secs(3600));
+        app.insert_repo(&options, mixed);
+
+        // Selected before the search filter hides it; the preset must clear it
+        // globally rather than leave an invisible selection behind.
+        app.insert_repo(
+            &options,
+            make_report(SourceKind::Codex, "/codex/hidden", 20_000, 20, now, vec![]),
+        );
+        app.select_visible(&options, true);
+        assert!(app.items.iter().all(|item| item.is_fully_selected()));
+
+        app.search_query = "mixed".to_string();
+        app.ensure_selection_valid(&options);
+        app.apply_preset(&options, SelectionPreset::OlderThan1d);
+
+        let mixed = app
+            .items
+            .iter()
+            .find(|item| item.report.repo_root.as_path() == Path::new("/gemini/mixed"))
+            .unwrap();
+        assert!(mixed.selected_artifacts[0], "old target should be selected");
+        assert!(
+            !mixed.selected_artifacts[1],
+            "fresh node_modules must not be selected by a >1d preset"
+        );
+        assert_eq!(mixed.selected_count(), 1);
+
+        let hidden = app
+            .items
+            .iter()
+            .find(|item| item.report.repo_root.as_path() == Path::new("/codex/hidden"))
+            .unwrap();
+        assert!(
+            !hidden.is_any_selected(),
+            "hidden rows must be cleared by a preset"
+        );
+    }
+
+    #[test]
+    fn preset_applies_to_results_streamed_after_keypress() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(400 * 86_400);
+        let options = TuiOptions {
+            min_size_bytes: 1024,
+            dry_run: true,
+        };
+        let mut app = App::new(now, 1, None);
+
+        // User presses `1` before any row has arrived.
+        app.apply_preset(&options, SelectionPreset::OlderThan1d);
+
+        app.insert_repo(
+            &options,
+            make_report(SourceKind::Lody, "/lody/old", 10_000, 10, now, vec![]),
+        );
+        assert!(app.items[0].is_fully_selected());
+
+        app.insert_repo(
+            &options,
+            make_report(SourceKind::Lody, "/lody/fresh", 10_000, 0, now, vec![]),
+        );
+        assert!(
+            !app.items
+                .iter()
+                .find(|item| item.report.repo_root.as_path() == Path::new("/lody/fresh"))
+                .unwrap()
+                .is_any_selected()
+        );
+
+        app.apply_scan_event(&options, ScanEvent::Finished);
+        assert!(
+            app.status_notice
+                .as_deref()
+                .unwrap()
+                .contains("selected 2 dir(s) in 1 repo(s)")
+        );
+
+        // A manual selection change cancels the pending preset for later rows.
+        app.select_visible(&options, false);
+        app.insert_repo(
+            &options,
+            make_report(SourceKind::Lody, "/lody/later", 10_000, 20, now, vec![]),
+        );
+        assert!(
+            !app.items
+                .iter()
+                .find(|item| item.report.repo_root.as_path() == Path::new("/lody/later"))
+                .unwrap()
+                .is_any_selected()
+        );
+    }
+
+    #[test]
     fn streaming_insert_keeps_active_sort_and_cursor_pinned() {
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(400 * 86_400);
         let options = TuiOptions {
             min_size_bytes: 1024,
             dry_run: true,
         };
-        let mut app = App::new(now, 2);
+        let mut app = App::new(now, 2, None);
 
         app.insert_repo(
             &options,
