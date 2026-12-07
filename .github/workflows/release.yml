@@ -250,18 +250,19 @@ jobs:
       - name: Download release binaries and generate SHA-256 checksums
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p release-assets
-          gh release download "${RELEASE_TAG}" --dir release-assets --pattern "offcut-*"
+          gh release download "${RELEASE_TAG}" --repo "${GH_REPO}" --dir release-assets --pattern "offcut-*"
           (
             cd release-assets
             sha256sum offcut-* > checksums.txt
             cat checksums.txt
           )
-          gh release upload "${RELEASE_TAG}" release-assets/checksums.txt --clobber
+          gh release upload "${RELEASE_TAG}" release-assets/checksums.txt --repo "${GH_REPO}" --clobber
 
       - name: Update Homebrew tap formula (optional, requires HOMEBREW_TAP_TOKEN)
         env:
@@ -349,12 +350,13 @@ jobs:
       - name: Download release binaries
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p release-assets
-          gh release download "${RELEASE_TAG}" --dir release-assets --pattern "offcut-*"
+          gh release download "${RELEASE_TAG}" --repo "${GH_REPO}" --dir release-assets --pattern "offcut-*"
 
       - name: Pack and publish platform binary packages + offcut wrapper
         shell: bash
