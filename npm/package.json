@@ -1,7 +1,7 @@
 {
   "name": "offcut",
   "version": "0.4.1",
-  "description": "Reclaim gitignored build artifacts across your workspaces, AI agent worktrees, and temp dirs.",
+  "description": "Safely free disk space by cleaning old node_modules, target/, and other Git-ignored build folders across your repos and AI agent workspaces.",
   "license": "UNLICENSED",
   "bin": {
     "offcut": "bin/offcut.js"

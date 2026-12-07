@@ -1,74 +1,53 @@
-# offcut (npm)
+# offcut
 
-This npm package is a thin wrapper around the Rust `offcut` CLI.
+**Free tens to hundreds of GB of disk space by cleaning old `node_modules/`, `target/`, `.next/`, and other Git-ignored build folders across your repos and AI coding agent workspaces.**
 
-On install, it downloads a prebuilt binary for your OS/CPU and exposes the `offcut` command.
-
-## Quick Start
+Only deletes well-known build and cache folders that are ignored by Git (`git check-ignore`) and contain zero tracked files (`git ls-files`).
 
 ```bash
-npx offcut
-# or
-npm i -g offcut
-offcut
+npx offcut        # interactive TUI (starts with nothing selected)
+npx offcut scan   # read-only report (deletes nothing)
 ```
 
-## Requirements
+![offcut interactive TUI](https://raw.githubusercontent.com/zxch3n/offcut/main/docs/tui-screenshot.png)
 
-- Node.js >= 14
-- `git` available on `PATH` (uses `git check-ignore`, `git ls-files`, and `git log`)
+## Highlights
+
+- **Verified safe by Git**: checks `git check-ignore` + zero tracked files before scanning and again right before deleting.
+- **Protects active workspaces**: automatically skips repos with running processes, Cargo/Git locks, or recent edits (`<1h`).
+- **Finds AI agent worktrees automatically**: discovers `lody`, `gemini`, `codex`, `cursor`, `claude`, `windsurf`, `conductor`, `superset`, `t3`, `emdash`, `opencode`, `vibe`, linked Git worktrees, and `/tmp`.
+- **Real disk space reporting**: APFS/hardlink-accurate sizing (`pnpm`/`uv`) + macOS Time Machine local snapshot hints.
 
 ## Usage
 
 ```bash
-# Default (interactive TUI across cwd + AI agent worktrees + /tmp & /var/tmp)
-offcut
+# Interactive TUI (default)
+npx offcut
 
-# Only scan the current working directory
-offcut --cwd-only
+# Read-only scan summary
+npx offcut scan --summary
 
-# Limit to specific sources (repeatable: cwd, agents, lody, gemini, codex, cursor, claude, tmp...)
-offcut --source agents --source tmp
+# Preview non-active AI agent worktrees & /tmp older than 1 day
+npx offcut clean --preset ephemeral-1d --dry-run
 
-# Explicit scan root(s)
-offcut --root /path/to/workspace
+# Clean after previewing
+npx offcut clean --preset ephemeral-1d --yes
 
-# Scan-only reports
-offcut scan
-offcut scan --summary
-offcut scan --json
+# Inspect discovered roots & disk diagnostics
+npx offcut roots
 
-# Inspect discovered scan roots & disk diagnostics
-offcut roots
-
-# Self-update the offcut binary
-offcut update --check
+# Self-update the binary
 offcut update
-
-# One-flag preset cleanup (non-active agent worktrees & /tmp >= 1d old)
-offcut clean --preset ephemeral-1d --dry-run
-offcut clean --preset ephemeral-1d --yes
 ```
-
-Run `offcut --help` for the full CLI reference.
 
 ## Supported Platforms
 
-Prebuilt binaries are provided for:
+Prebuilt Rust binaries are downloaded automatically on install from [GitHub Releases](https://github.com/zxch3n/offcut/releases):
 
-- macOS: `x64`, `arm64`
-- Linux (gnu): `x64`, `arm64`
-- Windows (MSVC): `x64`
+- macOS: `arm64`, `x64`
+- Linux (glibc <= 2.36): `x64`, `arm64`
+- Windows: `x64`
 
-For Linux `x64` prebuilt releases (`x86_64-unknown-linux-gnu`), CI enforces that required GLIBC symbols do not exceed `GLIBC_2.36`.
+Requires Node.js >= 14 and `git` on `PATH`. Set `OFFCUT_DOWNLOAD_BASE` to use a custom release mirror.
 
-If your platform isn’t covered, build from source (Rust required):
-
-```bash
-cargo install --git https://github.com/zxch3n/offcut --bin offcut
-```
-
-## Install Details & Troubleshooting
-
-- This package downloads a prebuilt binary during `npm install` into `vendor/` and runs it via a small JS shim at `bin/offcut.js`.
-- To use a custom mirror, set `OFFCUT_DOWNLOAD_BASE` (or legacy `CLEAN_MY_CODE_DOWNLOAD_BASE` / `CLEAN_CODE_DOWNLOAD_BASE`) to a base URL that mirrors the GitHub Releases layout.
+Full documentation, TUI keybindings, and a copy-paste AI agent cleanup prompt are on GitHub: https://github.com/zxch3n/offcut
