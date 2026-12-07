@@ -2,37 +2,85 @@ name: offcut-release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing release tag to build (for example v0.4.0)
+        description: Existing release tag to build and publish (for example v0.5.0)
         required: true
         type: string
 
-env:
-  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
-
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  create-offcut-release:
+  release-please:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
     steps:
-      - name: Checkout
+      - name: Run release-please
+        id: release
+        uses: googleapis/release-please-action@v4
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  prepare-release:
+    needs: [release-please]
+    if: |
+      always() &&
+      !cancelled() &&
+      needs.release-please.result != 'failure' &&
+      (
+        github.event_name == 'workflow_dispatch' ||
+        startsWith(github.ref, 'refs/tags/v') ||
+        needs.release-please.outputs.release_created == 'true'
+      )
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+    steps:
+      - name: Resolve release tag
+        id: resolve
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          RP_TAG: ${{ needs.release-please.outputs.tag_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-${RP_TAG:-${REF_NAME}}}"
+          if [[ -z "${tag}" || "${tag}" != v* ]]; then
+            echo "Invalid release tag: '${tag}'" >&2
+            exit 1
+          fi
+          echo "tag=${tag}" >> "${GITHUB_OUTPUT}"
+
+      - name: Checkout release tag
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ steps.resolve.outputs.tag }}
 
       - name: Verify versions match tag
         shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
         run: |
           set -euo pipefail
           tag_version="${RELEASE_TAG#v}"
 
-          cargo_version="$(python - <<'PY'
+          cargo_version="$(python3 - <<'PY'
           import tomllib
           from pathlib import Path
 
@@ -56,22 +104,23 @@ jobs:
       - name: Create GitHub Release (if missing)
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
         shell: bash
         run: |
           set -euo pipefail
-          tag="${RELEASE_TAG}"
-
-          if gh release view "${tag}" >/dev/null 2>&1; then
-            echo "Release ${tag} already exists"
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            echo "Release ${RELEASE_TAG} already exists"
             exit 0
           fi
 
-          gh release create "${tag}" \
-            --title "${tag}" \
+          gh release create "${RELEASE_TAG}" \
+            --title "${RELEASE_TAG}" \
             --generate-notes
 
   build-and-upload-offcut:
-    needs: create-offcut-release
+    needs: [prepare-release]
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -99,10 +148,10 @@ jobs:
 
     runs-on: ${{ matrix.os }}
     steps:
-      - name: Checkout
+      - name: Checkout release tag
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.tag || github.ref }}
+          ref: ${{ needs.prepare-release.outputs.tag }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -161,6 +210,8 @@ jobs:
 
       - name: Prepare asset
         shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
         run: |
           set -euo pipefail
           version="${RELEASE_TAG#v}"
@@ -184,7 +235,43 @@ jobs:
       - name: Upload asset to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
         shell: bash
         run: |
           set -euo pipefail
           gh release upload "${RELEASE_TAG}" "${ASSET}" --clobber
+
+  publish-npm:
+    needs: [prepare-release, build-and-upload-offcut]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare-release.outputs.tag }}
+
+      - name: Setup Node.js (npm >= 11.5.1 for OIDC Trusted Publishing)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Publish offcut to npm via Trusted Publishing
+        working-directory: npm
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          version="${RELEASE_TAG#v}"
+          echo "Node: $(node -v), npm: $(npm -v)"
+
+          if npm view "offcut@${version}" version >/dev/null 2>&1; then
+            echo "offcut@${version} is already published on npm; skipping."
+            exit 0
+          fi
+
+          npm publish --provenance --access public

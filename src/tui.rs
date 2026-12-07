@@ -40,14 +40,13 @@ use crate::{
     clean::{DeleteProgress, DeleteSummary, DeleteTarget, execute_delete_with_progress},
     format::{
         display_rel_path, display_tilde_path, format_age_compact, format_bytes,
-        format_semantic_location, middle_truncate, render_proportional_bar,
+        format_semantic_location, middle_truncate,
     },
     report::{RepoReport, build_repo_report},
     scan::{ArtifactMatcher, ShardedInodeSet, stream_plan_repo_batches},
     sources::{ScanPlan, SourceKind},
 };
 
-const WIDE_SPLIT_THRESHOLD: u16 = 112;
 const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 #[derive(Debug, Clone)]
@@ -240,12 +239,6 @@ enum CleanEvent {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FocusPane {
-    Repos,
-    Artifacts,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SortMode {
     Size,
     Age,
@@ -366,14 +359,11 @@ struct App {
     tick: usize,
 
     sort_mode: SortMode,
-    sort_frozen: bool,
-    unsorted_arrivals: usize,
     scope_filter: Option<SourceKind>,
 
     search_active: bool,
     search_query: String,
 
-    focus: FocusPane,
     items: Vec<RepoItem>,
     table_state: TableState,
     artifact_table_state: TableState,
@@ -402,12 +392,9 @@ impl App {
             roots_count,
             tick: 0,
             sort_mode: SortMode::Size,
-            sort_frozen: false,
-            unsorted_arrivals: 0,
             scope_filter: None,
             search_active: false,
             search_query: String::new(),
-            focus: FocusPane::Repos,
             items: Vec::new(),
             table_state,
             artifact_table_state,
@@ -425,23 +412,8 @@ impl App {
 
     fn toggle_sort_mode(&mut self, options: &TuiOptions) {
         self.sort_mode = self.sort_mode.next();
-        self.sort_frozen = false;
-        self.unsorted_arrivals = 0;
         self.status_notice = Some(format!("Sorted by {}", self.sort_mode.label()));
         self.sort_keep_cursor(options);
-    }
-
-    fn resort_now(&mut self, options: &TuiOptions) {
-        self.sort_frozen = false;
-        self.unsorted_arrivals = 0;
-        self.status_notice = Some(format!("Re-sorted by {}", self.sort_mode.label()));
-        self.sort_keep_cursor(options);
-    }
-
-    fn mark_user_interacted(&mut self) {
-        if !self.scan_done {
-            self.sort_frozen = true;
-        }
     }
 
     fn apply_event(&mut self, options: &TuiOptions, event: AppEvent) {
@@ -503,14 +475,8 @@ impl App {
         }
 
         self.items.push(RepoItem::from_report(report));
-
-        if self.sort_frozen {
-            self.unsorted_arrivals += 1;
-            self.ensure_selection_valid(options);
-        } else {
-            self.sort_keep_cursor(options);
-            self.ensure_selection_valid(options);
-        }
+        self.sort_keep_cursor(options);
+        self.ensure_selection_valid(options);
     }
 
     fn sort_keep_cursor(&mut self, options: &TuiOptions) {
@@ -566,7 +532,6 @@ impl App {
     }
 
     fn cycle_scope(&mut self, options: &TuiOptions, delta: isize) {
-        self.mark_user_interacted();
         let scopes = self.available_scopes(options);
         if scopes.len() <= 1 {
             self.scope_filter = None;
@@ -579,7 +544,6 @@ impl App {
         let len = scopes.len() as isize;
         let next_idx = ((current_idx + delta) % len + len) % len;
         self.scope_filter = scopes[next_idx as usize];
-        self.focus = FocusPane::Repos;
         self.status_notice = None;
         self.ensure_selection_valid(options);
     }
@@ -619,7 +583,9 @@ impl App {
         if visible_len == 0 {
             self.table_state.select(None);
             self.artifact_table_state.select(None);
-            self.focus = FocusPane::Repos;
+            if matches!(self.screen, Screen::Inspect) {
+                self.screen = Screen::Main;
+            }
             return;
         }
         let selected = self.table_state.selected();
@@ -684,71 +650,67 @@ impl App {
     }
 
     fn move_cursor_by(&mut self, options: &TuiOptions, delta: isize) {
-        self.mark_user_interacted();
-        match self.focus {
-            FocusPane::Repos => {
-                let visible_len = self.visible_indices(options).len();
-                if visible_len == 0 {
-                    self.table_state.select(None);
-                    return;
-                }
-                let current = self.table_state.selected().unwrap_or(0) as isize;
-                let max = (visible_len - 1) as isize;
-                let next = (current + delta).clamp(0, max) as usize;
-                self.table_state.select(Some(next));
-                self.artifact_table_state.select(Some(0));
-            }
-            FocusPane::Artifacts => {
-                let len = self
-                    .highlighted_item(options)
-                    .map(|i| i.report.artifacts.len())
-                    .unwrap_or(0);
-                if len == 0 {
-                    self.artifact_table_state.select(None);
-                    return;
-                }
-                let current = self.artifact_table_state.selected().unwrap_or(0) as isize;
-                let max = (len - 1) as isize;
-                let next = (current + delta).clamp(0, max) as usize;
-                self.artifact_table_state.select(Some(next));
-            }
+        let visible_len = self.visible_indices(options).len();
+        if visible_len == 0 {
+            self.table_state.select(None);
+            return;
         }
+        let current = self.table_state.selected().unwrap_or(0) as isize;
+        let max = (visible_len - 1) as isize;
+        let next = (current + delta).clamp(0, max) as usize;
+        self.table_state.select(Some(next));
+        self.artifact_table_state.select(Some(0));
+    }
+
+    fn move_artifact_cursor_by(&mut self, options: &TuiOptions, delta: isize) {
+        let len = self
+            .highlighted_item(options)
+            .map(|i| i.report.artifacts.len())
+            .unwrap_or(0);
+        if len == 0 {
+            self.artifact_table_state.select(None);
+            return;
+        }
+        let current = self.artifact_table_state.selected().unwrap_or(0) as isize;
+        let max = (len - 1) as isize;
+        let next = (current + delta).clamp(0, max) as usize;
+        self.artifact_table_state.select(Some(next));
     }
 
     fn toggle_current(&mut self, options: &TuiOptions) {
-        self.mark_user_interacted();
         let Some(idx) = self.highlighted_item_index(options) else {
             return;
         };
-        match self.focus {
-            FocusPane::Repos => {
-                self.items[idx].toggle_all();
-                self.status_notice = None;
-            }
-            FocusPane::Artifacts => {
-                let art_idx = self.artifact_table_state.selected().unwrap_or(0);
-                self.items[idx].toggle_artifact(art_idx);
-                self.status_notice = None;
-            }
-        }
+        self.items[idx].toggle_all();
+        self.status_notice = None;
     }
 
-    fn toggle_focus_artifacts(&mut self, options: &TuiOptions) {
+    fn toggle_current_artifact(&mut self, options: &TuiOptions) {
+        let Some(idx) = self.highlighted_item_index(options) else {
+            return;
+        };
+        let art_idx = self.artifact_table_state.selected().unwrap_or(0);
+        self.items[idx].toggle_artifact(art_idx);
+        self.status_notice = None;
+    }
+
+    fn set_current_repo_all_selected(&mut self, options: &TuiOptions, value: bool) {
+        let Some(idx) = self.highlighted_item_index(options) else {
+            return;
+        };
+        self.items[idx].set_all_selected(value);
+        self.status_notice = None;
+    }
+
+    fn open_inspector(&mut self, options: &TuiOptions) {
         if self.highlighted_item(options).is_none() {
-            self.focus = FocusPane::Repos;
             return;
         }
-        self.focus = match self.focus {
-            FocusPane::Repos => {
-                self.sync_artifact_cursor(options);
-                FocusPane::Artifacts
-            }
-            FocusPane::Artifacts => FocusPane::Repos,
-        };
+        self.sync_artifact_cursor(options);
+        self.screen = Screen::Inspect;
     }
 
     fn select_visible(&mut self, options: &TuiOptions, value: bool) {
-        self.mark_user_interacted();
         let visible = self.visible_indices(options);
         let mut changed = 0usize;
         let mut skipped_active = 0usize;
@@ -776,7 +738,6 @@ impl App {
     }
 
     fn apply_preset(&mut self, options: &TuiOptions, preset: SelectionPreset) {
-        self.mark_user_interacted();
         let visible = self.visible_indices(options);
         let mut matched = 0usize;
         let mut skipped_active = 0usize;
@@ -791,7 +752,7 @@ impl App {
                 SelectionPreset::Ephemeral1d | SelectionPreset::Ephemeral7d => {
                     report.source.is_ephemeral()
                 }
-                SelectionPreset::Any180d => true,
+                SelectionPreset::Any30d => true,
             };
             if !source_ok {
                 continue;
@@ -899,7 +860,7 @@ struct ConfirmStats {
 enum SelectionPreset {
     Ephemeral1d,
     Ephemeral7d,
-    Any180d,
+    Any30d,
 }
 
 impl SelectionPreset {
@@ -907,7 +868,7 @@ impl SelectionPreset {
         match self {
             Self::Ephemeral1d => 1,
             Self::Ephemeral7d => 7,
-            Self::Any180d => 180,
+            Self::Any30d => 30,
         }
     }
 
@@ -915,7 +876,7 @@ impl SelectionPreset {
         match self {
             Self::Ephemeral1d => ">1d agent/tmp",
             Self::Ephemeral7d => ">7d agent/tmp",
-            Self::Any180d => ">180d all",
+            Self::Any30d => ">30d all",
         }
     }
 }
@@ -923,6 +884,7 @@ impl SelectionPreset {
 #[derive(Debug)]
 enum Screen {
     Main,
+    Inspect,
     Help,
     Confirm(ConfirmData),
     Cleaning(CleaningData),
@@ -932,6 +894,7 @@ enum Screen {
 #[derive(Debug, Clone, Copy)]
 enum ScreenKind {
     Main,
+    Inspect,
     Help,
     Confirm,
     Cleaning,
@@ -965,6 +928,14 @@ struct CleaningData {
 }
 
 fn handle_mouse(options: &TuiOptions, app: &mut App, mouse: MouseEvent) {
+    if matches!(app.screen, Screen::Inspect) {
+        match mouse.kind {
+            MouseEventKind::ScrollUp => app.move_artifact_cursor_by(options, -3),
+            MouseEventKind::ScrollDown => app.move_artifact_cursor_by(options, 3),
+            _ => {}
+        }
+        return;
+    }
     if !matches!(app.screen, Screen::Main) {
         return;
     }
@@ -983,8 +954,6 @@ fn handle_mouse(options: &TuiOptions, app: &mut App, mouse: MouseEvent) {
                 let row = app.table_state.offset() + clicked_offset;
                 let visible_len = app.visible_indices(options).len();
                 if row < visible_len {
-                    app.mark_user_interacted();
-                    app.focus = FocusPane::Repos;
                     app.table_state.select(Some(row));
                     app.artifact_table_state.select(Some(0));
                 }
@@ -1004,6 +973,7 @@ fn handle_key(
 ) -> Result<Action> {
     let screen_kind = match &app.screen {
         Screen::Main => ScreenKind::Main,
+        Screen::Inspect => ScreenKind::Inspect,
         Screen::Help => ScreenKind::Help,
         Screen::Confirm(_) => ScreenKind::Confirm,
         Screen::Cleaning(_) => ScreenKind::Cleaning,
@@ -1030,6 +1000,7 @@ fn handle_key(
 
     match screen_kind {
         ScreenKind::Main => handle_key_main(options, app, key),
+        ScreenKind::Inspect => handle_key_inspect(options, app, key),
         ScreenKind::Help => {
             app.screen = Screen::Main;
             Ok(Action::Continue)
@@ -1041,6 +1012,51 @@ fn handle_key(
             _ => Ok(Action::Quit),
         },
     }
+}
+
+fn handle_key_inspect(options: &TuiOptions, app: &mut App, key: KeyEvent) -> Result<Action> {
+    match key.code {
+        KeyCode::Esc | KeyCode::Char('i') | KeyCode::Char('q') => {
+            app.screen = Screen::Main;
+        }
+        KeyCode::Up | KeyCode::Char('k') => app.move_artifact_cursor_by(options, -1),
+        KeyCode::Down | KeyCode::Char('j') => app.move_artifact_cursor_by(options, 1),
+        KeyCode::Char('g') => app.move_artifact_cursor_by(options, isize::MIN / 2),
+        KeyCode::Char('G') => app.move_artifact_cursor_by(options, isize::MAX / 2),
+        KeyCode::PageUp => app.move_artifact_cursor_by(options, -8),
+        KeyCode::PageDown => app.move_artifact_cursor_by(options, 8),
+        KeyCode::Char(' ') => app.toggle_current_artifact(options),
+        KeyCode::Char('a') => app.set_current_repo_all_selected(options, true),
+        KeyCode::Char('n') => app.set_current_repo_all_selected(options, false),
+        KeyCode::Char('o') => {
+            if let Some(item) = app.highlighted_item(options) {
+                let path = item.report.repo_root.clone();
+                match reveal_in_file_manager(&path) {
+                    Ok(()) => {
+                        app.status_notice = Some(format!("Opened {}", display_tilde_path(&path)));
+                    }
+                    Err(err) => {
+                        app.status_notice = Some(format!("Open failed: {err}"));
+                    }
+                }
+            }
+        }
+        KeyCode::Char('c') => {
+            if let Some(item) = app.highlighted_item(options) {
+                let path_str = item.report.repo_root.display().to_string();
+                match copy_to_clipboard(&path_str) {
+                    Ok(()) => {
+                        app.status_notice = Some(format!("Copied: {}", item.full_tilde_path));
+                    }
+                    Err(err) => {
+                        app.status_notice = Some(format!("Copy failed: {err}"));
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(Action::Continue)
 }
 
 fn handle_key_main(options: &TuiOptions, app: &mut App, key: KeyEvent) -> Result<Action> {
@@ -1075,9 +1091,7 @@ fn handle_key_main(options: &TuiOptions, app: &mut App, key: KeyEvent) -> Result
     match key.code {
         KeyCode::Char('q') => return Ok(Action::Quit),
         KeyCode::Esc => {
-            if app.focus == FocusPane::Artifacts {
-                app.focus = FocusPane::Repos;
-            } else if !app.search_query.is_empty() {
+            if !app.search_query.is_empty() {
                 app.search_query.clear();
                 app.ensure_selection_valid(options);
             } else {
@@ -1085,14 +1099,12 @@ fn handle_key_main(options: &TuiOptions, app: &mut App, key: KeyEvent) -> Result
             }
         }
         KeyCode::Char('/') => {
-            app.mark_user_interacted();
             app.search_active = true;
-            app.focus = FocusPane::Repos;
         }
         KeyCode::Char('?') => {
             app.screen = Screen::Help;
         }
-        KeyCode::Char('i') => app.toggle_focus_artifacts(options),
+        KeyCode::Char('i') => app.open_inspector(options),
         KeyCode::Up | KeyCode::Char('k') => app.move_cursor_by(options, -1),
         KeyCode::Down | KeyCode::Char('j') => app.move_cursor_by(options, 1),
         KeyCode::Char('g') => app.move_cursor_by(options, isize::MIN / 2),
@@ -1104,11 +1116,10 @@ fn handle_key_main(options: &TuiOptions, app: &mut App, key: KeyEvent) -> Result
         KeyCode::Char(' ') => app.toggle_current(options),
         KeyCode::Char('1') => app.apply_preset(options, SelectionPreset::Ephemeral1d),
         KeyCode::Char('2') => app.apply_preset(options, SelectionPreset::Ephemeral7d),
-        KeyCode::Char('3') => app.apply_preset(options, SelectionPreset::Any180d),
+        KeyCode::Char('3') => app.apply_preset(options, SelectionPreset::Any30d),
         KeyCode::Char('a') => app.select_visible(options, true),
         KeyCode::Char('n') => app.select_visible(options, false),
         KeyCode::Tab => app.toggle_sort_mode(options),
-        KeyCode::Char('r') => app.resort_now(options),
         KeyCode::Char('o') => {
             if let Some(item) = app.highlighted_item(options) {
                 let path = item.report.repo_root.clone();
@@ -1139,7 +1150,7 @@ fn handle_key_main(options: &TuiOptions, app: &mut App, key: KeyEvent) -> Result
             let (targets, stats) = app.plan_selected_targets(options);
             if targets.is_empty() {
                 app.status_notice = Some(
-                    "Nothing selected. Press Space, 1 (>1d), 2 (>7d), 3 (>180d), or a (all)."
+                    "Nothing selected. Press Space, 1 (>1d), 2 (>7d), 3 (>30d), or a (all)."
                         .to_string(),
                 );
                 return Ok(Action::Continue);
@@ -1241,6 +1252,7 @@ fn render(frame: &mut Frame, options: &TuiOptions, app: &mut App) {
     render_main(frame, options, app);
     match &app.screen {
         Screen::Main => {}
+        Screen::Inspect => render_inspect_modal(frame, options, app),
         Screen::Help => render_help_modal(frame),
         Screen::Confirm(confirm) => render_confirm(frame, options, confirm),
         Screen::Cleaning(cleaning) => render_cleaning(frame, options, cleaning),
@@ -1250,43 +1262,27 @@ fn render(frame: &mut Frame, options: &TuiOptions, app: &mut App) {
 
 fn render_main(frame: &mut Frame, options: &TuiOptions, app: &mut App) {
     let area = frame.area();
-    let is_wide = area.width >= WIDE_SPLIT_THRESHOLD;
+    let show_search_row = app.search_active || !app.search_query.is_empty();
+    let top_height = if show_search_row { 3 } else { 2 };
+    let show_status_row = app.status_notice.is_some() || !app.scan_done;
+    let footer_height = if show_status_row { 2 } else { 1 };
 
     let outer = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(3), // Top bar + scopes + search/summary
-            Constraint::Min(6),    // Body (Master table + Inspector)
-            Constraint::Length(2), // Footer (keys + status)
+            Constraint::Length(top_height),
+            Constraint::Min(6),
+            Constraint::Length(footer_height),
         ])
         .split(area);
 
     render_top_bar(frame, outer[0], options, app);
-
-    if is_wide {
-        let panes = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Percentage(63), Constraint::Percentage(37)])
-            .split(outer[1]);
-
-        render_repo_table(frame, panes[0], options, app);
-        render_side_inspector(frame, panes[1], options, app);
-    } else {
-        let inspector_height = if outer[1].height < 14 { 3 } else { 5 };
-        let panes = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Min(5), Constraint::Length(inspector_height)])
-            .split(outer[1]);
-
-        render_repo_table(frame, panes[0], options, app);
-        render_bottom_inspector(frame, panes[1], options, app);
-    }
-
+    render_repo_table(frame, outer[1], options, app);
     render_footer(frame, outer[2], app);
 }
 
 fn render_top_bar(frame: &mut Frame, area: Rect, options: &TuiOptions, app: &App) {
-    let (planned_dirs, reclaim_bytes, selected_repos) = summarize_selection(&app.items, options);
+    let (_planned_dirs, reclaim_bytes, selected_repos) = summarize_selection(&app.items, options);
     let total_visible_bytes: u64 = app
         .items
         .iter()
@@ -1297,11 +1293,6 @@ fn render_top_bar(frame: &mut Frame, area: Rect, options: &TuiOptions, app: &App
         .items
         .iter()
         .filter(|i| is_size_visible(&i.report, options))
-        .count();
-    let active_repos = app
-        .items
-        .iter()
-        .filter(|i| is_size_visible(&i.report, options) && i.report.is_active())
         .count();
 
     let mut title_spans = vec![
@@ -1327,7 +1318,7 @@ fn render_top_bar(frame: &mut Frame, area: Rect, options: &TuiOptions, app: &App
 
     title_spans.push(Span::styled(
         format!(
-            "{} ({total_visible_repos} repos)",
+            "{} · {total_visible_repos} repos",
             format_bytes(total_visible_bytes)
         ),
         Style::default().add_modifier(Modifier::BOLD),
@@ -1337,21 +1328,12 @@ fn render_top_bar(frame: &mut Frame, area: Rect, options: &TuiOptions, app: &App
         title_spans.push(Span::raw("  │  "));
         title_spans.push(Span::styled(
             format!(
-                "Selected: {} ({planned_dirs} dirs / {selected_repos} repos)",
+                "Selected {} ({selected_repos} repos)",
                 format_bytes(reclaim_bytes)
             ),
             Style::default()
                 .fg(Color::LightGreen)
                 .add_modifier(Modifier::BOLD),
-        ));
-    } else {
-        title_spans.push(Span::styled(
-            format!(
-                "  │  sort:{}  show>={}",
-                app.sort_mode.label(),
-                format_bytes(options.min_size_bytes)
-            ),
-            Style::default().fg(Color::DarkGray),
         ));
     }
 
@@ -1366,15 +1348,10 @@ fn render_top_bar(frame: &mut Frame, area: Rect, options: &TuiOptions, app: &App
         ));
     }
 
-    if app.sort_frozen && app.unsorted_arrivals > 0 {
-        title_spans.push(Span::styled(
-            format!("  (+{} new, 'r' re-sort)", app.unsorted_arrivals),
-            Style::default().fg(Color::LightYellow),
-        ));
-    }
+    let mut lines = vec![Line::from(title_spans), render_scope_bar(app, options)];
 
-    let line3 = if app.search_active {
-        Line::from(vec![
+    if app.search_active {
+        lines.push(Line::from(vec![
             Span::styled(
                 " / ",
                 Style::default()
@@ -1390,13 +1367,13 @@ fn render_top_bar(frame: &mut Frame, area: Rect, options: &TuiOptions, app: &App
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(
-                "   (Enter lock filter · Esc clear)",
+                "   (Enter apply · Esc clear)",
                 Style::default().fg(Color::DarkGray),
             ),
-        ])
+        ]));
     } else if !app.search_query.is_empty() {
         let shown = app.visible_indices(options).len();
-        Line::from(vec![
+        lines.push(Line::from(vec![
             Span::styled(
                 format!(
                     " Filter: \"{}\" ({shown}/{total_visible_repos}) ",
@@ -1408,28 +1385,10 @@ fn render_top_bar(frame: &mut Frame, area: Rect, options: &TuiOptions, app: &App
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled("  / edit · Esc clear", Style::default().fg(Color::DarkGray)),
-        ])
-    } else {
-        let active_str = if active_repos > 0 {
-            format!(" · {active_repos} active protected")
-        } else {
-            String::new()
-        };
-        Line::from(Span::styled(
-            format!(
-                " {} root(s) scanned{active_str} · press / to search · i to toggle individual artifacts · ? help",
-                app.roots_count
-            ),
-            Style::default().fg(Color::DarkGray),
-        ))
-    };
+        ]));
+    }
 
-    let header = Paragraph::new(Text::from(vec![
-        Line::from(title_spans),
-        render_scope_bar(app, options),
-        line3,
-    ]));
-    frame.render_widget(header, area);
+    frame.render_widget(Paragraph::new(Text::from(lines)), area);
 }
 
 fn render_scope_bar(app: &App, options: &TuiOptions) -> Line<'static> {
@@ -1442,10 +1401,7 @@ fn render_scope_bar(app: &App, options: &TuiOptions) -> Line<'static> {
         }
     }
 
-    let mut spans = vec![Span::styled(
-        " Scopes ",
-        Style::default().fg(Color::DarkGray),
-    )];
+    let mut spans = vec![Span::raw(" ")];
 
     let all_active = app.scope_filter.is_none();
     let all_label = format!("All {}", format_bytes(grand_total));
@@ -1482,12 +1438,7 @@ fn scope_chip(label: &str, active: bool, color: Color) -> Span<'static> {
 fn render_repo_table(frame: &mut Frame, area: Rect, options: &TuiOptions, app: &mut App) {
     app.last_table_rect = area;
     let visible_indices = app.visible_indices(options);
-    let is_focused = app.focus == FocusPane::Repos;
-    let border_color = if is_focused {
-        Color::Cyan
-    } else {
-        Color::DarkGray
-    };
+    let border_color = Color::Cyan;
 
     let scope_title = match app.scope_filter {
         None => "Workspaces".to_string(),
@@ -1530,19 +1481,12 @@ fn render_repo_table(frame: &mut Frame, area: Rect, options: &TuiOptions, app: &
 
     app.ensure_selection_valid(options);
 
-    let max_bytes = visible_indices
-        .iter()
-        .map(|&idx| app.items[idx].report.total_size_bytes)
-        .max()
-        .unwrap_or(0);
-
-    let show_bar = area.width >= 68;
-    let fixed_width: u16 = if show_bar { 40 } else { 32 };
+    let fixed_width: u16 = 32;
     let loc_width = area.width.saturating_sub(fixed_width).max(14) as usize;
 
     let rows: Vec<Row<'static>> = visible_indices
         .iter()
-        .map(|&idx| render_repo_row(&app.items[idx], app.now, max_bytes, show_bar, loc_width))
+        .map(|&idx| render_repo_row(&app.items[idx], app.now, loc_width))
         .collect();
 
     let (size_label, age_label, source_label) = match app.sort_mode {
@@ -1551,37 +1495,26 @@ fn render_repo_table(frame: &mut Frame, area: Rect, options: &TuiOptions, app: &
         SortMode::Source => ("Size", "Age", "Source↑"),
     };
 
-    let mut header_cells = vec![
+    let header_cells = vec![
         Cell::from("Sel"),
         Cell::from(Text::from(size_label).alignment(Alignment::Right)),
+        Cell::from(Text::from(age_label).alignment(Alignment::Right)),
+        Cell::from(source_label),
+        Cell::from("Workspace"),
     ];
-    let mut widths: Vec<Constraint> = vec![Constraint::Length(3), Constraint::Length(10)];
-
-    if show_bar {
-        header_cells.push(Cell::from("Share"));
-        widths.push(Constraint::Length(6));
-    }
-
-    header_cells.push(Cell::from(
-        Text::from(age_label).alignment(Alignment::Right),
-    ));
-    header_cells.push(Cell::from(source_label));
-    header_cells.push(Cell::from("Workspace"));
-    widths.push(Constraint::Length(5));
-    widths.push(Constraint::Length(9));
-    widths.push(Constraint::Min(14));
+    let widths = [
+        Constraint::Length(3),
+        Constraint::Length(10),
+        Constraint::Length(5),
+        Constraint::Length(9),
+        Constraint::Min(14),
+    ];
 
     let table_header = Row::new(header_cells).style(
         Style::default()
             .fg(Color::Cyan)
             .add_modifier(Modifier::BOLD),
     );
-
-    let highlight_bg = if is_focused {
-        Color::Indexed(238)
-    } else {
-        Color::Indexed(235)
-    };
 
     let table = Table::new(rows, widths)
         .block(block)
@@ -1590,7 +1523,7 @@ fn render_repo_table(frame: &mut Frame, area: Rect, options: &TuiOptions, app: &
         .highlight_spacing(HighlightSpacing::Never)
         .row_highlight_style(
             Style::default()
-                .bg(highlight_bg)
+                .bg(Color::Indexed(238))
                 .add_modifier(Modifier::BOLD),
         );
 
@@ -1615,13 +1548,7 @@ fn render_repo_table(frame: &mut Frame, area: Rect, options: &TuiOptions, app: &
     }
 }
 
-fn render_repo_row(
-    item: &RepoItem,
-    now: SystemTime,
-    max_bytes: u64,
-    show_bar: bool,
-    max_loc_chars: usize,
-) -> Row<'static> {
+fn render_repo_row(item: &RepoItem, now: SystemTime, max_loc_chars: usize) -> Row<'static> {
     let (cb_text, cb_color) = item.checkbox_label();
     let bytes = item.report.total_size_bytes;
     let size = format_bytes(bytes);
@@ -1666,70 +1593,56 @@ fn render_repo_row(
         ));
     }
 
-    let mut cells = vec![
+    Row::new(vec![
         Cell::from(cb_text.to_string()).style(Style::default().fg(cb_color)),
         Cell::from(Text::from(size).alignment(Alignment::Right)).style(size_style(bytes)),
-    ];
-
-    if show_bar {
-        let bar = render_proportional_bar(bytes, max_bytes, 6);
-        cells.push(Cell::from(bar).style(size_style(bytes)));
-    }
-
-    cells.push(Cell::from(Text::from(age).alignment(Alignment::Right)));
-    cells.push(
+        Cell::from(Text::from(age).alignment(Alignment::Right)),
         Cell::from(source.as_str().to_string()).style(
             Style::default()
                 .fg(source_color(source))
                 .add_modifier(Modifier::BOLD),
         ),
-    );
-    cells.push(Cell::from(Line::from(loc_spans)));
-
-    Row::new(cells)
+        Cell::from(Line::from(loc_spans)),
+    ])
 }
 
-fn render_side_inspector(frame: &mut Frame, area: Rect, options: &TuiOptions, app: &mut App) {
-    let is_focused = app.focus == FocusPane::Artifacts;
-    let border_color = if is_focused {
-        Color::LightYellow
-    } else {
-        Color::DarkGray
-    };
-    let title = if is_focused {
-        " Inspector · Artifacts [ACTIVE — Space toggle, Esc back] "
-    } else {
-        " Inspector (press 'i' to toggle artifacts) "
-    };
-
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(border_color))
-        .title(Span::styled(
-            title,
-            Style::default()
-                .fg(border_color)
-                .add_modifier(Modifier::BOLD),
-        ));
-
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
+fn render_inspect_modal(frame: &mut Frame, options: &TuiOptions, app: &mut App) {
+    let area = frame.area();
+    let popup = centered_rect(84, 78, area);
+    frame.render_widget(Clear, popup);
 
     let Some(idx) = app.highlighted_item_index(options) else {
-        frame.render_widget(
-            Paragraph::new("Select a workspace to inspect its full path and artifacts.")
-                .style(Style::default().fg(Color::DarkGray))
-                .wrap(Wrap { trim: true }),
-            inner,
-        );
         return;
     };
 
     let item = &app.items[idx];
+    let title = format!(
+        " Inspect · [{}] {} ",
+        item.report.source.as_str(),
+        middle_truncate(&item.semantic_label, 48)
+    );
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_type(BorderType::Rounded)
+        .border_style(Style::default().fg(Color::Cyan))
+        .title(Span::styled(
+            title,
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ));
+
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
     let sections = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(7), Constraint::Min(3)])
+        .constraints([
+            Constraint::Length(5),
+            Constraint::Min(3),
+            Constraint::Length(1),
+        ])
         .split(inner);
 
     let git_info = format_git_info(&item.report);
@@ -1754,27 +1667,15 @@ fn render_side_inspector(frame: &mut Frame, area: Rect, options: &TuiOptions, ap
 
     let meta_lines = vec![
         Line::from(vec![
-            Span::styled(
-                format!("[{}] ", item.report.source.as_str()),
-                Style::default()
-                    .fg(source_color(item.report.source))
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                item.semantic_label.clone(),
-                Style::default().add_modifier(Modifier::BOLD),
-            ),
-        ]),
-        Line::from(vec![
-            Span::styled("Path: ", Style::default().fg(Color::Cyan)),
+            Span::styled("Path:   ", Style::default().fg(Color::Cyan)),
             Span::raw(item.full_tilde_path.clone()),
         ]),
         Line::from(vec![
-            Span::styled("Git:  ", Style::default().fg(Color::Cyan)),
+            Span::styled("Git:    ", Style::default().fg(Color::Cyan)),
             Span::raw(git_info),
         ]),
         Line::from(vec![
-            Span::styled("Age:  ", Style::default().fg(Color::Cyan)),
+            Span::styled("Age:    ", Style::default().fg(Color::Cyan)),
             Span::raw(format!(
                 "{age}   Total: {}   Selected: {}/{}",
                 format_bytes(item.report.total_size_bytes),
@@ -1790,16 +1691,8 @@ fn render_side_inspector(frame: &mut Frame, area: Rect, options: &TuiOptions, ap
         sections[0],
     );
 
-    // Per-artifact table.
-    let max_art_bytes = item
-        .report
-        .artifacts
-        .iter()
-        .map(|a| a.stats.size_bytes)
-        .max()
-        .unwrap_or(0);
-    let path_budget = sections[1].width.saturating_sub(22).max(8) as usize;
-
+    // Per-artifact table (no Share column).
+    let path_budget = sections[1].width.saturating_sub(16).max(10) as usize;
     let art_rows: Vec<Row<'static>> = item
         .report
         .artifacts
@@ -1812,14 +1705,12 @@ fn render_side_inspector(frame: &mut Frame, area: Rect, options: &TuiOptions, ap
                 ("[ ]", Color::DarkGray)
             };
             let rel = display_rel_path(&item.report.repo_root, &art.path);
-            let bar = render_proportional_bar(art.stats.size_bytes, max_art_bytes, 5);
             Row::new(vec![
                 Cell::from(cb.to_string()).style(Style::default().fg(cb_col)),
                 Cell::from(
                     Text::from(format_bytes(art.stats.size_bytes)).alignment(Alignment::Right),
                 )
                 .style(size_style(art.stats.size_bytes)),
-                Cell::from(bar).style(size_style(art.stats.size_bytes)),
                 Cell::from(middle_truncate(&rel, path_budget)),
             ])
         })
@@ -1828,7 +1719,6 @@ fn render_side_inspector(frame: &mut Frame, area: Rect, options: &TuiOptions, ap
     let art_header = Row::new(vec![
         Cell::from("Sel"),
         Cell::from(Text::from("Size").alignment(Alignment::Right)),
-        Cell::from("Share"),
         Cell::from("Artifact Dir"),
     ])
     .style(
@@ -1842,124 +1732,53 @@ fn render_side_inspector(frame: &mut Frame, area: Rect, options: &TuiOptions, ap
         [
             Constraint::Length(3),
             Constraint::Length(10),
-            Constraint::Length(5),
-            Constraint::Min(8),
+            Constraint::Min(10),
         ],
     )
     .header(art_header)
     .column_spacing(1)
     .highlight_spacing(HighlightSpacing::Never)
-    .row_highlight_style(if is_focused {
+    .row_highlight_style(
         Style::default()
             .bg(Color::Indexed(238))
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default()
-    });
+            .add_modifier(Modifier::BOLD),
+    );
 
     frame.render_stateful_widget(art_table, sections[1], &mut app.artifact_table_state);
-}
 
-fn render_bottom_inspector(frame: &mut Frame, area: Rect, options: &TuiOptions, app: &App) {
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(Color::DarkGray))
-        .title(Span::styled(
-            " Inspector ",
-            Style::default().fg(Color::Cyan),
-        ));
-
-    let Some(item) = app.highlighted_item(options) else {
-        frame.render_widget(Paragraph::new("No workspace selected.").block(block), area);
-        return;
-    };
-
-    let path_line = Line::from(vec![
-        Span::styled("Path: ", Style::default().fg(Color::Cyan)),
-        Span::raw(item.full_tilde_path.clone()),
+    let key_style = Style::default()
+        .fg(Color::LightBlue)
+        .add_modifier(Modifier::BOLD);
+    let hint = Line::from(vec![
+        Span::styled("↑↓", key_style),
+        Span::raw(" move  "),
+        Span::styled("Space", key_style),
+        Span::raw(" toggle  "),
+        Span::styled("a/n", key_style),
+        Span::raw(" all/none  "),
+        Span::styled("o", key_style),
+        Span::raw(" open  "),
+        Span::styled("c", key_style),
+        Span::raw(" copy  "),
+        Span::styled("Esc/i", key_style),
+        Span::raw(" close"),
     ]);
-
-    if area.height <= 3 {
-        frame.render_widget(
-            Paragraph::new(Text::from(vec![path_line])).block(block),
-            area,
-        );
-        return;
-    }
-
-    let max_shown = 5;
-    let mut parts: Vec<String> = item
-        .report
-        .artifacts
-        .iter()
-        .zip(&item.selected_artifacts)
-        .take(max_shown)
-        .map(|(a, &sel)| {
-            let mark = if sel { "✓" } else { "" };
-            format!(
-                "{mark}{} ({})",
-                display_rel_path(&item.report.repo_root, &a.path),
-                format_bytes(a.stats.size_bytes)
-            )
-        })
-        .collect();
-    if item.report.artifacts.len() > max_shown {
-        parts.push(format!("+{} more", item.report.artifacts.len() - max_shown));
-    }
-
-    let artifacts_line = Line::from(vec![
-        Span::styled(
-            format!("Artifacts ({}): ", item.report.artifacts.len()),
-            Style::default().fg(Color::Cyan),
-        ),
-        Span::raw(parts.join(", ")),
-    ]);
-
-    let mut meta_spans = vec![
-        Span::styled("Git: ", Style::default().fg(Color::Cyan)),
-        Span::raw(format_git_info(&item.report)),
-        Span::raw("   "),
-        Span::styled("Status: ", Style::default().fg(Color::Cyan)),
-    ];
-    if item.report.active_reasons.is_empty() {
-        meta_spans.push(Span::styled("idle", Style::default().fg(Color::LightGreen)));
-    } else {
-        let reasons: Vec<&str> = item
-            .report
-            .active_reasons
-            .iter()
-            .map(|r| r.label())
-            .collect();
-        meta_spans.push(Span::styled(
-            format!("active ({})", reasons.join(", ")),
-            Style::default()
-                .fg(Color::LightYellow)
-                .add_modifier(Modifier::BOLD),
-        ));
-    }
-
-    frame.render_widget(
-        Paragraph::new(Text::from(vec![
-            path_line,
-            artifacts_line,
-            Line::from(meta_spans),
-        ]))
-        .block(block),
-        area,
-    );
+    frame.render_widget(Paragraph::new(hint), sections[2]);
 }
 
 fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
-    let status = app
-        .status_notice
-        .clone()
-        .unwrap_or_else(|| progress_line(app));
-    let footer = Paragraph::new(Text::from(vec![
-        help_line(),
-        Line::from(Span::styled(status, Style::default().fg(Color::DarkGray))),
-    ]));
-    frame.render_widget(footer, area);
+    let mut lines = vec![help_line()];
+    if area.height >= 2 {
+        let status = app
+            .status_notice
+            .clone()
+            .unwrap_or_else(|| progress_line(app));
+        lines.push(Line::from(Span::styled(
+            status,
+            Style::default().fg(Color::DarkGray),
+        )));
+    }
+    frame.render_widget(Paragraph::new(Text::from(lines)), area);
 }
 
 fn format_git_info(report: &RepoReport) -> String {
@@ -2046,8 +1865,8 @@ fn render_help_modal(frame: &mut Frame) {
             "Live search across repo name, path, branch, and artifacts",
         ),
         key(
-            "Tab / r",
-            "Cycle sort (size / age / source) · 'r' re-sorts frozen list",
+            "Tab",
+            "Cycle sort (size / age / source); new results stay sorted",
         ),
         Line::from(""),
         Line::from(Span::styled(
@@ -2062,11 +1881,11 @@ fn render_help_modal(frame: &mut Frame) {
         ),
         key(
             "i",
-            "Focus Inspector artifact list to toggle individual dirs",
+            "Inspect repo details (path, git, status & individual artifacts)",
         ),
         key("1", "Preset: non-active agent/tmp repos >= 1 day old"),
         key("2", "Preset: non-active agent/tmp repos >= 7 days old"),
-        key("3", "Preset: non-active repos (any source) >= 180 days old"),
+        key("3", "Preset: non-active repos (any source) >= 30 days old"),
         key("a / n", "Select all non-active / clear all in current view"),
         Line::from(""),
         Line::from(Span::styled(
@@ -2081,10 +1900,7 @@ fn render_help_modal(frame: &mut Frame) {
             "Enter",
             "Review per-source confirmation & clean selected artifacts",
         ),
-        key(
-            "q / Esc",
-            "Quit (or exit artifact focus / clear active search)",
-        ),
+        key("q / Esc", "Quit (or close Inspector / clear active search)"),
         Line::from(""),
         Line::from(Span::styled(
             "  Press any key to close.",
@@ -2564,24 +2380,18 @@ fn help_line() -> Line<'static> {
         .add_modifier(Modifier::BOLD);
     Line::from(vec![
         Span::raw(" "),
-        Span::styled("↑↓", key_style),
-        Span::raw(" move  "),
-        Span::styled("←→", key_style),
-        Span::raw(" scope  "),
-        Span::styled("/", key_style),
-        Span::raw(" search  "),
         Span::styled("Space", key_style),
-        Span::raw(" toggle  "),
+        Span::raw(" select  "),
         Span::styled("i", key_style),
-        Span::raw(" artifacts  "),
+        Span::raw(" inspect  "),
         Span::styled("1", key_style),
         Span::raw(" >1d  "),
         Span::styled("2", key_style),
         Span::raw(" >7d  "),
         Span::styled("3", key_style),
-        Span::raw(" >180d  "),
-        Span::styled("a/n", key_style),
-        Span::raw(" all/none  "),
+        Span::raw(" >30d  "),
+        Span::styled("/", key_style),
+        Span::raw(" search  "),
         Span::styled("Tab", key_style),
         Span::raw(" sort  "),
         Span::styled("⏎", key_style),
@@ -2740,6 +2550,16 @@ mod tests {
         assert_eq!(app.items[1].report.repo_root, PathBuf::from("/gemini/wt1"));
         assert!(app.items.iter().all(|i| !i.is_any_selected()));
 
+        // Preset 3 (>30d all)
+        app.apply_preset(&options, SelectionPreset::Any30d);
+        let selected_30d: Vec<PathBuf> = app
+            .items
+            .iter()
+            .filter(|i| i.is_fully_selected())
+            .map(|i| i.report.repo_root.clone())
+            .collect();
+        assert_eq!(selected_30d, vec![PathBuf::from("/code/old")]);
+
         // Preset 1 (>1d agent/tmp)
         app.apply_preset(&options, SelectionPreset::Ephemeral1d);
         let selected: Vec<PathBuf> = app
@@ -2753,19 +2573,81 @@ mod tests {
             vec![PathBuf::from("/gemini/wt1"), PathBuf::from("/codex/wt2")]
         );
 
-        // Search filter narrows visible items and supports per-artifact partial toggle.
+        // Search filter narrows visible items and supports per-artifact partial toggle via Inspector modal.
         app.search_query = "wt1".to_string();
         app.ensure_selection_valid(&options);
         assert_eq!(app.visible_indices(&options).len(), 1);
 
-        // Toggle only the second artifact off -> partial selection `[~]`.
-        app.toggle_focus_artifacts(&options);
-        assert_eq!(app.focus, FocusPane::Artifacts);
-        app.move_cursor_by(&options, 1);
-        app.toggle_current(&options);
+        // Open Inspector modal and toggle only the second artifact off -> partial selection `[~]`.
+        app.open_inspector(&options);
+        assert!(matches!(app.screen, Screen::Inspect));
+        app.move_artifact_cursor_by(&options, 1);
+        app.toggle_current_artifact(&options);
         let item = app.highlighted_item(&options).unwrap();
         assert_eq!(item.checkbox_label().0, "[~]");
         assert_eq!(item.selected_count(), 1);
         assert_eq!(item.selected_bytes(), 20_000);
+    }
+
+    #[test]
+    fn streaming_insert_keeps_active_sort_and_cursor_pinned() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(400 * 86_400);
+        let options = TuiOptions {
+            min_size_bytes: 1024,
+            dry_run: true,
+        };
+        let mut app = App::new(now, 2);
+
+        app.insert_repo(
+            &options,
+            make_report(SourceKind::Cwd, "/repo/mid", 10_000, 10, now, vec![]),
+        );
+        app.insert_repo(
+            &options,
+            make_report(SourceKind::Lody, "/repo/small", 2_000, 40, now, vec![]),
+        );
+
+        // User moves cursor to `/repo/small` and switches sort mode to Age (oldest first) while scan is still running.
+        app.move_cursor_by(&options, 1);
+        assert_eq!(
+            app.selected_repo_root(&options),
+            Some(PathBuf::from("/repo/small"))
+        );
+        app.toggle_sort_mode(&options);
+        assert_eq!(app.sort_mode, SortMode::Age);
+        assert_eq!(
+            app.selected_repo_root(&options),
+            Some(PathBuf::from("/repo/small"))
+        );
+
+        // New repo arrives during streaming scan: oldest (90d) should sort to index 0,
+        // middle (20d) to index 2, and cursor must stay pinned to `/repo/small`!
+        app.insert_repo(
+            &options,
+            make_report(SourceKind::Gemini, "/repo/oldest", 5_000, 90, now, vec![]),
+        );
+        app.insert_repo(
+            &options,
+            make_report(SourceKind::Codex, "/repo/mid-age", 50_000, 20, now, vec![]),
+        );
+
+        let order: Vec<PathBuf> = app
+            .items
+            .iter()
+            .map(|i| i.report.repo_root.clone())
+            .collect();
+        assert_eq!(
+            order,
+            vec![
+                PathBuf::from("/repo/oldest"),
+                PathBuf::from("/repo/small"),
+                PathBuf::from("/repo/mid-age"),
+                PathBuf::from("/repo/mid"),
+            ]
+        );
+        assert_eq!(
+            app.selected_repo_root(&options),
+            Some(PathBuf::from("/repo/small"))
+        );
     }
 }

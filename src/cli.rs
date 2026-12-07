@@ -162,8 +162,8 @@ enum CleanPreset {
     Ephemeral1d,
     /// Non-active agent worktrees and /tmp repos older than 7 days.
     Ephemeral7d,
-    /// Non-active repos across all sources older than 180 days.
-    Old180d,
+    /// Non-active repos across all sources older than 30 days.
+    Old30d,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -649,7 +649,7 @@ fn matches_clean_filters(report: &RepoReport, args: &CleanArgs, now: SystemTime)
         let (ephemeral_only, min_days) = match preset {
             CleanPreset::Ephemeral1d => (true, 1u64),
             CleanPreset::Ephemeral7d => (true, 7u64),
-            CleanPreset::Old180d => (false, 180u64),
+            CleanPreset::Old30d => (false, 30u64),
         };
         if ephemeral_only && !report.source.is_ephemeral() {
             return false;
