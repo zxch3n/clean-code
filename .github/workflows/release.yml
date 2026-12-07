@@ -119,6 +119,7 @@ jobs:
 
   build-and-upload-offcut:
     needs: [prepare-release]
+    if: always() && !cancelled() && needs.prepare-release.result == 'success'
     permissions:
       contents: write
     strategy:
@@ -243,6 +244,7 @@ jobs:
 
   publish-checksums:
     needs: [prepare-release, build-and-upload-offcut]
+    if: always() && !cancelled() && needs.prepare-release.result == 'success' && needs.build-and-upload-offcut.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -331,6 +333,7 @@ jobs:
 
   publish-npm:
     needs: [prepare-release, build-and-upload-offcut, publish-checksums]
+    if: always() && !cancelled() && needs.prepare-release.result == 'success' && needs.build-and-upload-offcut.result == 'success' && needs.publish-checksums.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: read
