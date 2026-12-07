@@ -2,7 +2,7 @@
 name = "offcut"
 version = "0.4.1"
 edition = "2024"
-exclude = ["npm/"]
+exclude = ["npm/", "docs/"]
 
 [dependencies]
 anyhow = "1"
