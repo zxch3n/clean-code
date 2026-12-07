@@ -368,7 +368,7 @@ fn write_scan_report(
             .into_iter()
             .map(|(s, (r, d, b))| (s, r, d, b))
             .collect();
-        ordered.sort_by(|a, b| b.3.cmp(&a.3));
+        ordered.sort_by_key(|a| std::cmp::Reverse(a.3));
         let max_source_bytes = ordered.first().map(|x| x.3).unwrap_or(0);
 
         for (source, repo_count, dir_count, bytes) in &ordered {

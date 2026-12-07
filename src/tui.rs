@@ -334,9 +334,7 @@ impl RepoItem {
     }
 
     fn set_all_selected(&mut self, value: bool) {
-        for flag in &mut self.selected_artifacts {
-            *flag = value;
-        }
+        self.selected_artifacts.fill(value);
     }
 
     fn toggle_all(&mut self) {
@@ -873,9 +871,9 @@ impl App {
             .into_iter()
             .map(|(s, (r, d, b))| (s, r, d, b))
             .collect();
-        by_source.sort_by(|a, b| b.3.cmp(&a.3));
+        by_source.sort_by_key(|a| std::cmp::Reverse(a.3));
 
-        top_preview.sort_by(|a, b| b.2.cmp(&a.2));
+        top_preview.sort_by_key(|a| std::cmp::Reverse(a.2));
         top_preview.truncate(5);
 
         let stats = ConfirmStats {

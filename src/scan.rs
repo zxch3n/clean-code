@@ -663,7 +663,7 @@ fn should_prune_dir(
         return true;
     }
 
-    if in_shared_tmp
+    in_shared_tmp
         && (name.starts_with(".X11-unix")
             || name.starts_with(".ICE-unix")
             || name.starts_with(".font-unix")
@@ -674,11 +674,6 @@ fn should_prune_dir(
             || name.starts_with("systemd-private-")
             || name.starts_with("hsperfdata_")
             || name.starts_with("tomcat."))
-    {
-        return true;
-    }
-
-    false
 }
 
 fn is_bare_git_dir(path: &Path, file_name: &OsStr) -> bool {

@@ -247,10 +247,10 @@ fn collect_other_process_cwds() -> Vec<PathBuf> {
         if pid == self_pid {
             continue;
         }
-        if let Ok(cwd) = std::fs::read_link(entry.path().join("cwd")) {
-            if cwd != Path::new("/") {
-                seen.insert(cwd);
-            }
+        if let Ok(cwd) = std::fs::read_link(entry.path().join("cwd"))
+            && cwd != Path::new("/")
+        {
+            seen.insert(cwd);
         }
     }
     seen.into_iter().collect()
