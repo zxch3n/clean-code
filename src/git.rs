@@ -166,28 +166,7 @@ fn batch_find_tracked_dirs(
     Ok(dirty_dirs)
 }
 
-pub fn is_git_ignored(repo_root: &Path, path: &Path) -> Result<bool> {
-    let rel = path.strip_prefix(repo_root).with_context(|| {
-        format!("path is not under repo root: repo={repo_root:?}, path={path:?}")
-    })?;
-
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args(["check-ignore", "--quiet", "--"])
-        .arg(rel)
-        .stderr(Stdio::null())
-        .output()
-        .with_context(|| format!("failed to run git check-ignore in {repo_root:?}"))?;
-
-    match output.status.code() {
-        Some(0) => Ok(true),
-        Some(1) => Ok(false),
-        Some(code) => Err(anyhow!("git check-ignore failed with exit code {code}")),
-        None => Err(anyhow!("git check-ignore terminated by signal")),
-    }
-}
-
+#[cfg(test)]
 pub fn has_tracked_files(repo_root: &Path, path: &Path) -> Result<bool> {
     let rel = path.strip_prefix(repo_root).with_context(|| {
         format!("path is not under repo root: repo={repo_root:?}, path={path:?}")
