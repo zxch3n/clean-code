@@ -241,8 +241,95 @@ jobs:
           set -euo pipefail
           gh release upload "${RELEASE_TAG}" "${ASSET}" --clobber
 
-  publish-npm:
+  publish-checksums:
     needs: [prepare-release, build-and-upload-offcut]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release binaries and generate SHA-256 checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          gh release download "${RELEASE_TAG}" --dir release-assets --pattern "offcut-*"
+          (
+            cd release-assets
+            sha256sum offcut-* > checksums.txt
+            cat checksums.txt
+          )
+          gh release upload "${RELEASE_TAG}" release-assets/checksums.txt --clobber
+
+      - name: Update Homebrew tap formula (optional, requires HOMEBREW_TAP_TOKEN)
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${HOMEBREW_TAP_TOKEN}" ]]; then
+            echo "HOMEBREW_TAP_TOKEN not set; skipping automatic Homebrew tap update."
+            exit 0
+          fi
+
+          version="${RELEASE_TAG#v}"
+          sha_mac_arm="$(grep "offcut-v${version}-aarch64-apple-darwin$" release-assets/checksums.txt | awk '{print $1}')"
+          sha_mac_x64="$(grep "offcut-v${version}-x86_64-apple-darwin$" release-assets/checksums.txt | awk '{print $1}')"
+          sha_lin_arm="$(grep "offcut-v${version}-aarch64-unknown-linux-gnu$" release-assets/checksums.txt | awk '{print $1}')"
+          sha_lin_x64="$(grep "offcut-v${version}-x86_64-unknown-linux-gnu$" release-assets/checksums.txt | awk '{print $1}')"
+
+          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/zxch3n/homebrew-tap.git" tap-repo
+          mkdir -p tap-repo/Formula
+          cat > tap-repo/Formula/offcut.rb <<EOF
+          class Offcut < Formula
+            desc "Safely free disk space by cleaning old node_modules, target/, and other Git-ignored build folders"
+            homepage "https://github.com/zxch3n/offcut"
+            version "${version}"
+
+            on_macos do
+              if Hardware::CPU.arm?
+                url "https://github.com/zxch3n/offcut/releases/download/v${version}/offcut-v${version}-aarch64-apple-darwin"
+                sha256 "${sha_mac_arm}"
+              else
+                url "https://github.com/zxch3n/offcut/releases/download/v${version}/offcut-v${version}-x86_64-apple-darwin"
+                sha256 "${sha_mac_x64}"
+              end
+            end
+
+            on_linux do
+              if Hardware::CPU.arm?
+                url "https://github.com/zxch3n/offcut/releases/download/v${version}/offcut-v${version}-aarch64-unknown-linux-gnu"
+                sha256 "${sha_lin_arm}"
+              else
+                url "https://github.com/zxch3n/offcut/releases/download/v${version}/offcut-v${version}-x86_64-unknown-linux-gnu"
+                sha256 "${sha_lin_x64}"
+              end
+            end
+
+            def install
+              bin.install Dir["offcut-*"].first => "offcut"
+            end
+
+            test do
+              assert_match version.to_s, shell_output("#{bin}/offcut --version")
+            end
+          end
+          EOF
+
+          cd tap-repo
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/offcut.rb
+          if ! git diff --cached --quiet; then
+            git commit -m "offcut ${version}"
+            git push
+          fi
+
+  publish-npm:
+    needs: [prepare-release, build-and-upload-offcut, publish-checksums]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -259,8 +346,17 @@ jobs:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
 
-      - name: Publish offcut to npm via Trusted Publishing
-        working-directory: npm
+      - name: Download release binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          gh release download "${RELEASE_TAG}" --dir release-assets --pattern "offcut-*"
+
+      - name: Pack and publish platform binary packages + offcut wrapper
         shell: bash
         env:
           RELEASE_TAG: ${{ needs.prepare-release.outputs.tag }}
@@ -269,9 +365,32 @@ jobs:
           version="${RELEASE_TAG#v}"
           echo "Node: $(node -v), npm: $(npm -v)"
 
+          node npm/scripts/pack-platform-packages.js \
+            --version "${version}" \
+            --binaries-dir release-assets \
+            --out-dir npm-platforms
+
+          for pkg_dir in npm-platforms/*; do
+            pkg_name="$(node -p "require('./${pkg_dir}/package.json').name")"
+            if npm view "${pkg_name}@${version}" version >/dev/null 2>&1; then
+              echo "${pkg_name}@${version} is already published on npm; skipping."
+            else
+              (cd "${pkg_dir}" && npm publish --provenance --access public)
+            fi
+          done
+
+          # Ensure optionalDependencies match the release tag version.
+          VERSION="${version}" node -e '
+            const fs = require("fs");
+            const p = JSON.parse(fs.readFileSync("npm/package.json", "utf8"));
+            for (const k of Object.keys(p.optionalDependencies || {})) {
+              p.optionalDependencies[k] = process.env.VERSION;
+            }
+            fs.writeFileSync("npm/package.json", JSON.stringify(p, null, 2) + "\n");
+          '
+
           if npm view "offcut@${version}" version >/dev/null 2>&1; then
             echo "offcut@${version} is already published on npm; skipping."
-            exit 0
+          else
+            (cd npm && npm publish --provenance --access public)
           fi
-
-          npm publish --provenance --access public
