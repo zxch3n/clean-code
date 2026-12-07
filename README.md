@@ -28,7 +28,7 @@ Instead of blindly deleting by directory name, it verifies every candidate with 
 - **Interactive TUI (default)**:
   - Sorted by **Size descending** by default (`Tab` cycles Size / Age / Source), with **0 repos auto-selected** on launch.
   - Top **Scope filter bar** (`←`/`→` to filter by `All`, `cwd`, `gemini`, `lody`, `codex`, `tmp`, etc.), color-coded `Source` column, and a bottom **Inspector** showing full untruncated path, artifact breakdown, Git branch/HEAD, and active status.
-  - One-key selection presets: `1` (`>1d` non-active agent/tmp), `2` (`>7d` non-active agent/tmp), `3` (`>180d` non-active all).
+  - One-key selection presets: `1` (`>1d` non-active agent/tmp), `2` (`>7d` non-active agent/tmp), `3` (`>30d` non-active all).
 - **Agent-friendly CLI (`scan` & `clean`)**:
   - Pass `--json` to `scan` or `clean` (`--dry-run` or `--yes`) for pure structured JSON on `stdout`.
 
@@ -178,7 +178,7 @@ code; earlier successful deletions are not rolled back.
 - `i`: focus the right-hand Inspector artifact list to toggle individual dirs inside a repo
 - `1`: select non-active agent/tmp repos `>= 1d` old (in current view)
 - `2`: select non-active agent/tmp repos `>= 7d` old (in current view)
-- `3`: select non-active repos `>= 180d` old (in current view)
+- `3`: select non-active repos `>= 30d` old (in current view)
 - `a` / `n`: select all non-active / clear all in current view
 - `Tab` / `r`: cycle sort (`size` / `age` / `source`) · `r` re-sorts frozen live scan
 - `o` / `c`: reveal highlighted repo in Finder/file manager · copy full path to clipboard
