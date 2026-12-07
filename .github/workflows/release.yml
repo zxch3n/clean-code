@@ -1,4 +1,4 @@
-name: release
+name: offcut-release
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing release tag to build (for example v0.3.0)
+        description: Existing release tag to build (for example v0.4.0)
         required: true
         type: string
 
@@ -18,7 +18,7 @@ permissions:
   contents: write
 
 jobs:
-  create-release:
+  create-offcut-release:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -70,8 +70,8 @@ jobs:
             --title "${tag}" \
             --generate-notes
 
-  build-and-upload:
-    needs: create-release
+  build-and-upload-offcut:
+    needs: create-offcut-release
     strategy:
       fail-fast: false
       matrix:

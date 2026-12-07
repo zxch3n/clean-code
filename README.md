@@ -1,7 +1,5 @@
 # offcut
 
-> Formerly `clean-my-code`.
-
 A small, super fast tool to sweep away **gitignored build offcuts** (e.g. `target/`, `target-*`, `node_modules/`, `dist/`, `.zig-cache/`) across your current workspace, AI coding agent worktrees, and temp directories — **grouped by Git repo root and tagged by source**.
 
 <img width="1294" height="1166" alt="CleanShot 2026-01-06 at 16 16 54@2x" src="https://github.com/user-attachments/assets/2428085f-8627-41f7-9f96-59abadafd567" />
@@ -115,6 +113,14 @@ Inspect discovered scan roots & environment diagnostics:
 ```bash
 offcut roots
 offcut roots --json
+```
+
+Check for updates or self-update the `offcut` binary:
+
+```bash
+offcut update --check
+offcut update
+offcut update --version v0.4.0
 ```
 
 Add artifact dir names or simple `prefix*` / `*suffix` patterns (repeatable):

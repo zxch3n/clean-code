@@ -1,6 +1,6 @@
 {
   "name": "offcut",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Reclaim gitignored build artifacts across your workspaces, AI agent worktrees, and temp dirs.",
   "license": "UNLICENSED",
   "bin": {
@@ -21,12 +21,12 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/zxch3n/clean-code.git"
+    "url": "git+https://github.com/zxch3n/offcut.git"
   },
   "bugs": {
-    "url": "https://github.com/zxch3n/clean-code/issues"
+    "url": "https://github.com/zxch3n/offcut/issues"
   },
-  "homepage": "https://github.com/zxch3n/clean-code#readme",
+  "homepage": "https://github.com/zxch3n/offcut#readme",
   "publishConfig": {
     "access": "public"
   },
