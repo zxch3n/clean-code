@@ -120,9 +120,6 @@ pub fn run(
         println!();
         println!("Cleanup summary (selectable/copyable):");
         for line in &final_result_lines {
-            if line.starts_with("Press ") {
-                continue;
-            }
             println!("{line}");
         }
         println!();
@@ -392,6 +389,7 @@ struct App {
 
     screen: Screen,
     result_lines: Vec<String>,
+    result_commands: Vec<String>,
     status_notice: Option<String>,
     active_preset: Option<SelectionPreset>,
 
@@ -424,6 +422,7 @@ impl App {
             last_table_rect: Rect::default(),
             screen: Screen::Main,
             result_lines: Vec::new(),
+            result_commands: Vec::new(),
             status_notice: None,
             active_preset: None,
             delete_threads,
@@ -493,7 +492,9 @@ impl App {
             CleanEvent::Finished { summary, canceled } => {
                 self.screen = Screen::Result;
                 self.status_notice = None;
-                self.result_lines = format_delete_summary(&summary, options.dry_run, canceled);
+                let (lines, commands) = format_delete_summary(&summary, options.dry_run, canceled);
+                self.result_lines = lines;
+                self.result_commands = commands;
             }
         }
     }
@@ -809,7 +810,9 @@ impl App {
             if dirs > 0 {
                 matched_repos += 1;
                 matched_dirs += dirs;
-            } else if self.items[idx].report.is_active() {
+            } else if self.items[idx].report.is_active()
+                && count_matching_artifacts(&self.items[idx], preset, now) > 0
+            {
                 skipped_active += 1;
             }
         }
@@ -930,6 +933,17 @@ enum SelectionPreset {
     OlderThan1d,
     OlderThan7d,
     OlderThan30d,
+}
+
+fn count_matching_artifacts(item: &RepoItem, preset: SelectionPreset, now: SystemTime) -> usize {
+    let min_days = preset.min_days();
+    item.report
+        .artifacts
+        .iter()
+        .filter(|artifact| {
+            artifact_age_days(&artifact.stats, now).is_some_and(|days| days >= min_days)
+        })
+        .count()
 }
 
 fn select_matching_artifacts(
@@ -1105,10 +1119,15 @@ fn handle_key(
         ScreenKind::Cleaning => handle_key_cleaning(clean_cancel, app, key),
         ScreenKind::Result => match key.code {
             KeyCode::Char('c') => {
-                let text = result_copy_text(&app.result_lines);
+                let has_commands = !app.result_commands.is_empty();
+                let text = result_copy_text(&app.result_lines, &app.result_commands);
                 match copy_to_clipboard(&text) {
                     Ok(()) => {
-                        app.status_notice = Some("Copied to clipboard".to_string());
+                        app.status_notice = Some(if has_commands {
+                            "Copied command(s) to clipboard".to_string()
+                        } else {
+                            "Copied summary to clipboard".to_string()
+                        });
                     }
                     Err(err) => {
                         app.status_notice = Some(format!("Copy failed: {err}"));
@@ -1205,6 +1224,7 @@ fn handle_key_main(options: &TuiOptions, app: &mut App, key: KeyEvent) -> Result
         KeyCode::Esc => {
             if !app.search_query.is_empty() {
                 app.search_query.clear();
+                app.active_preset = None;
                 app.ensure_selection_valid(options);
             } else {
                 return Ok(Action::Quit);
@@ -2321,10 +2341,15 @@ fn render_result(frame: &mut Frame, app: &App) {
     );
 }
 
-fn format_delete_summary(summary: &DeleteSummary, dry_run: bool, canceled: bool) -> Vec<String> {
+fn format_delete_summary(
+    summary: &DeleteSummary,
+    dry_run: bool,
+    canceled: bool,
+) -> (Vec<String>, Vec<String>) {
     let dry_run_label = if dry_run { " (dry run)" } else { "" };
 
     let mut lines = Vec::new();
+    let mut commands = Vec::new();
     if canceled {
         lines.push("status: canceled".to_string());
     }
@@ -2356,12 +2381,14 @@ fn format_delete_summary(summary: &DeleteSummary, dry_run: bool, canceled: bool)
         ));
         lines.push("Reclaim space now:".to_string());
         lines.push("  tmutil thinlocalsnapshots / 999999999999 4".to_string());
+        commands.push("tmutil thinlocalsnapshots / 999999999999 4".to_string());
     }
 
     if summary.deleted_node_modules_bytes >= 500 * 1024 * 1024 {
         lines.push(String::new());
         lines.push("Tip: if you use pnpm, reclaim unreferenced store packages:".to_string());
         lines.push("  pnpm store prune".to_string());
+        commands.push("pnpm store prune".to_string());
     }
 
     if !summary.errors.is_empty() {
@@ -2372,9 +2399,7 @@ fn format_delete_summary(summary: &DeleteSummary, dry_run: bool, canceled: bool)
         }
     }
 
-    lines.push(String::new());
-    lines.push("Press 'r' to rescan, or any other key to exit.".to_string());
-    lines
+    (lines, commands)
 }
 
 fn reveal_in_file_manager(path: &Path) -> Result<()> {
@@ -2392,28 +2417,16 @@ fn reveal_in_file_manager(path: &Path) -> Result<()> {
     }
 }
 
-/// Copies just the suggested commands when there are any (lines indented with
-/// two spaces), otherwise the full cleanup summary. This keeps `c` immediately
-/// pasteable into a shell instead of copying prose wrapped around backticks.
-fn result_copy_text(lines: &[String]) -> String {
-    let commands: Vec<&str> = lines
-        .iter()
-        .filter(|line| line.starts_with("  ") && !line.trim().is_empty())
-        .map(String::as_str)
-        .collect();
-    if !commands.is_empty() {
-        return commands
-            .iter()
-            .map(|line| line.trim())
-            .collect::<Vec<_>>()
-            .join("\n");
+/// Copies the explicit command list when present, otherwise the full cleanup
+/// summary. Commands are stored alongside the rendered result instead of being
+/// recovered from indented lines, so error text can never be mistaken for a
+/// pasteable command.
+fn result_copy_text(lines: &[String], commands: &[String]) -> String {
+    if commands.is_empty() {
+        lines.join("\n")
+    } else {
+        commands.join("\n")
     }
-    lines
-        .iter()
-        .filter(|line| !line.starts_with("Press "))
-        .cloned()
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 fn copy_to_clipboard(text: &str) -> Result<()> {
@@ -2757,8 +2770,8 @@ mod tests {
             macos_local_snapshots: Some(2),
             ..DeleteSummary::default()
         };
-        let lines = format_delete_summary(&summary, false, false);
-        let copied = result_copy_text(&lines);
+        let (lines, commands) = format_delete_summary(&summary, false, false);
+        let copied = result_copy_text(&lines, &commands);
         assert_eq!(
             copied,
             "tmutil thinlocalsnapshots / 999999999999 4\npnpm store prune"
@@ -2767,26 +2780,95 @@ mod tests {
             !copied.contains('`'),
             "copied commands must not include markdown backticks"
         );
+        assert!(!lines.iter().any(|line| line.starts_with("Press ")));
     }
 
     #[test]
-    fn result_copy_text_keeps_summary_and_drops_exit_hint() {
+    fn result_copy_text_uses_explicit_commands_then_falls_back_to_summary() {
+        // An indented error line must not be mistaken for a command.
         let lines = vec![
-            "planned: 1 dirs, est. reclaim 1.0 GiB".to_string(),
-            "Tip: if you use pnpm, reclaim unreferenced store packages:".to_string(),
-            "  pnpm store prune".to_string(),
-            "Press 'r' to rescan, or any other key to exit.".to_string(),
+            "errors (1):".to_string(),
+            "  indented error text".to_string(),
         ];
-        assert_eq!(result_copy_text(&lines), "pnpm store prune");
+        let commands = vec!["pnpm store prune".to_string()];
+        assert_eq!(result_copy_text(&lines, &commands), "pnpm store prune");
 
         let summary_only = vec![
             "planned: 1 dirs, est. reclaim 1.0 GiB".to_string(),
             "deleted: 1 dirs, removed 1.0 GiB".to_string(),
-            "Press 'r' to rescan, or any other key to exit.".to_string(),
         ];
-        let copied = result_copy_text(&summary_only);
+        let copied = result_copy_text(&summary_only, &[]);
         assert!(copied.contains("planned:"));
-        assert!(!copied.contains("Press 'r'"));
+        assert!(copied.contains("deleted:"));
+    }
+
+    #[test]
+    fn esc_clearing_search_cancels_pending_streaming_preset() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(400 * 86_400);
+        let options = TuiOptions {
+            min_size_bytes: 1024,
+            dry_run: true,
+        };
+        let mut app = App::new(now, 1, None);
+
+        app.search_query = "old".to_string();
+        app.apply_preset(&options, SelectionPreset::OlderThan1d);
+        assert!(app.active_preset.is_some());
+
+        handle_key_main(
+            &options,
+            &mut app,
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+        )
+        .unwrap();
+        assert!(app.search_query.is_empty());
+        assert!(app.active_preset.is_none());
+    }
+
+    #[test]
+    fn skipped_active_only_counts_repos_with_matching_artifacts() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(400 * 86_400);
+        let options = TuiOptions {
+            min_size_bytes: 1024,
+            dry_run: true,
+        };
+
+        let mut app = App::new(now, 1, None);
+        app.insert_repo(
+            &options,
+            make_report(
+                SourceKind::Tmp,
+                "/tmp/old-active",
+                10_000,
+                40,
+                now,
+                vec![ActiveReason::RunningProcess],
+            ),
+        );
+        app.apply_preset(&options, SelectionPreset::OlderThan30d);
+        assert!(
+            app.status_notice
+                .as_deref()
+                .unwrap()
+                .contains("skipped 1 active")
+        );
+
+        // A recently modified active repo has no artifact older than 30 days,
+        // so it should not be reported as "skipped active" by preset 3.
+        let mut app = App::new(now, 1, None);
+        app.insert_repo(
+            &options,
+            make_report(
+                SourceKind::Tmp,
+                "/tmp/fresh-active",
+                10_000,
+                0,
+                now,
+                vec![ActiveReason::RunningProcess],
+            ),
+        );
+        app.apply_preset(&options, SelectionPreset::OlderThan30d);
+        assert!(!app.status_notice.as_deref().unwrap().contains("skipped"));
     }
 
     #[test]

@@ -274,11 +274,13 @@ where
         return summary;
     }
 
-    // Phase 3: Longest-Processing-Time-First (largest dirs first) parallel deletion
-    // with subdirectory sharding for large directories.
+    // Phase 3: Longest-Processing-Time-First parallel deletion. Entry count is
+    // the better cost estimate for metadata-bound deletes: a hardlink-deduped
+    // pnpm tree can have tiny bytes but hundreds of thousands of entries.
     verified_targets.sort_by(|a, b| {
-        b.planned_bytes
-            .cmp(&a.planned_bytes)
+        b.planned_entries
+            .cmp(&a.planned_entries)
+            .then_with(|| b.planned_bytes.cmp(&a.planned_bytes))
             .then_with(|| a.path.cmp(&b.path))
     });
 
@@ -391,7 +393,9 @@ fn remove_dir_all_fast<C: Fn() -> bool + Sync>(
     if planned_bytes >= SHARD_THRESHOLD_BYTES || planned_entries >= SHARD_THRESHOLD_ENTRIES {
         return match remove_tree_parallel(root, should_cancel) {
             Ok(()) => Ok(RemoveStatus::Removed),
-            Err(err) if err.kind() == io::ErrorKind::Interrupted => Ok(RemoveStatus::Canceled),
+            Err(err) if err.kind() == io::ErrorKind::Interrupted && should_cancel() => {
+                Ok(RemoveStatus::Canceled)
+            }
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(RemoveStatus::NotFound),
             Err(err) => Err(err),
         };
@@ -571,6 +575,7 @@ fn is_blocked_path(path: &Path) -> bool {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn entry_count_triggers_parallel_delete_even_for_tiny_physical_size() {
         let base = std::env::temp_dir().join(format!(
