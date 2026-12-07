@@ -1,6 +1,6 @@
 [package]
 name = "offcut"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2024"
 exclude = ["npm/", "docs/"]
 
