@@ -145,13 +145,18 @@ offcut --root ~/code clean --older-than 30 --min-size 100MiB --dry-run
 | `/` | Live search across repo name, path, branch, source, and artifacts |
 | `Space` | Toggle selection on the highlighted repo |
 | `i` | Open **Inspector** modal (full path, Git info, active status & per-artifact toggles) |
-| `1` / `2` / `3` | Selection presets: `>1d` agent/tmp · `>7d` agent/tmp · `>30d` all (always skip `[active]`) |
+| `1` / `2` / `3` | Selection presets by artifact age: `>1d` · `>7d` · `>30d` (all sources, always skip `[active]`) |
 | `a` / `n` | Select all non-active / clear all in current view |
 | `Tab` | Cycle sort (`size` / `age` / `source`); streaming results stay sorted |
 | `o` / `c` | Reveal repo in Finder/file manager · copy full path to clipboard |
+| `c` (result screen) | Copy suggested follow-up commands, or the summary when there are none |
 | `Enter` | Review per-source breakdown & confirm cleanup |
 | `?` | Show keybinding help overlay |
 | `q` / `Esc` | Quit (or close Inspector / clear active search) |
+
+Presets are sticky while a scan is still streaming: rows that arrive later are matched automatically. Any manual selection or filter/search change (`Space`, `a`, `n`, Inspector toggles, scope/search edits) cancels the pending preset.
+
+On the cleanup-complete screen, `c` copies any suggested follow-up commands as plain pasteable lines (falling back to the summary). After the TUI exits, the same summary is printed to the terminal so you can also select and copy it normally.
 
 <details>
 <summary><strong>Discovered AI agent worktree directories</strong></summary>
@@ -189,9 +194,10 @@ The built-in list intentionally excludes stateful or user-managed directories th
 <summary><strong>Technical details & platform notes</strong></summary>
 
 - **Disk accounting**: on Unix, sizes are computed from allocated physical disk blocks (`st_blocks * 512`) with `(dev, ino)` hardlink deduplication, ignoring macOS `SF_DATALESS` cloud placeholders and `.DS_Store` mtimes. On macOS, directory traversal uses `getattrlistbulk(2)` for faster scanning.
+- **Parallel deletion**: large trees are removed by a recursive Rayon walker that parallelizes sibling directories and large file groups. The decision uses the scan's entry count as well as physical bytes, because hardlink-deduplicated `pnpm` trees can report almost zero bytes while containing hundreds of thousands of entries. Deleting is metadata-bound, so macOS defaults to a modest worker count; `--threads <N>` overrides both scan and deletion parallelism.
 - **Active process detection**: inspects running processes' working directories via macOS `libproc` / Linux `/proc`, non-blocking `.cargo-lock` advisory locks, fresh `.git/index.lock` files, current working directory, and modifications `<1h`.
 - **Read-only Git usage**: only invokes `git check-ignore`, `git ls-files`, and `git log`; requires `git` on `PATH` and respects `.gitignore`, `.git/info/exclude`, and global excludes.
 - **Prebuilt binaries**: macOS (`arm64`, `x64`), Linux (`x64` CI-checked for `GLIBC <= 2.36`, `arm64`), and Windows (`x64`).
-- **Extra CLI options**: `--threads <N>` controls Rayon parallelism; `offcut tui --min-size 1MiB --dry-run` customizes the TUI. Run `offcut --help` for the full reference.
+- **Extra CLI options**: `--threads <N>` controls Rayon parallelism for both scanning and deletion; `offcut tui --min-size 1MiB --dry-run` customizes the TUI. Run `offcut --help` for the full reference.
 
 </details>

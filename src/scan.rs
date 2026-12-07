@@ -20,6 +20,10 @@ use crate::{
 pub struct DirStats {
     pub size_bytes: u64,
     pub newest_mtime: Option<SystemTime>,
+    /// Number of directory entries (files, dirs, symlinks) under the root,
+    /// including the root itself. Used to choose how aggressively to parallelize
+    /// deletion: entry count, not physical bytes, drives unlink cost.
+    pub entries: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -787,6 +791,7 @@ impl ShardedInodeSet {
 struct AtomicDirStats {
     size_bytes: AtomicU64,
     newest_mtime_secs: AtomicU64,
+    entries: AtomicU64,
 }
 
 impl AtomicDirStats {
@@ -794,6 +799,8 @@ impl AtomicDirStats {
         Self {
             size_bytes: AtomicU64::new(0),
             newest_mtime_secs: AtomicU64::new(system_time_to_secs(initial_mtime)),
+            // Count the root directory itself.
+            entries: AtomicU64::new(1),
         }
     }
 
@@ -809,11 +816,18 @@ impl AtomicDirStats {
         }
     }
 
+    fn add_entries(&self, entries: u64) {
+        if entries > 0 {
+            self.entries.fetch_add(entries, Ordering::Relaxed);
+        }
+    }
+
     fn into_stats(self) -> DirStats {
         let secs = self.newest_mtime_secs.load(Ordering::Relaxed);
         DirStats {
             size_bytes: self.size_bytes.load(Ordering::Relaxed),
             newest_mtime: (secs > 0).then(|| UNIX_EPOCH + Duration::from_secs(secs)),
+            entries: self.entries.load(Ordering::Relaxed),
         }
     }
 }
@@ -846,6 +860,7 @@ pub fn dir_stats_with_dedup(root: &Path, seen_inodes: &Arc<ShardedInodeSet>) -> 
         return Ok(DirStats {
             size_bytes,
             newest_mtime: meta.modified().ok(),
+            entries: 1,
         });
     }
 
@@ -872,6 +887,7 @@ pub fn dir_stats_with_dedup(root: &Path, seen_inodes: &Arc<ShardedInodeSet>) -> 
             Ok(DirStats {
                 size_bytes: arc.size_bytes.load(Ordering::Relaxed),
                 newest_mtime: (secs > 0).then(|| UNIX_EPOCH + Duration::from_secs(secs)),
+                entries: arc.entries.load(Ordering::Relaxed),
             })
         }
     }
@@ -891,6 +907,7 @@ fn walk_dir_stats<'scope>(
     let mut stack = vec![(start_dir, start_depth)];
     let mut local_bytes = 0u64;
     let mut local_mtime_secs = 0u64;
+    let mut local_entries = 0u64;
 
     #[cfg(target_os = "macos")]
     let mut bulk_buf = vec![0u8; 64 * 1024];
@@ -904,6 +921,7 @@ fn walk_dir_stats<'scope>(
                 &seen_inodes,
                 &mut local_bytes,
                 &mut local_mtime_secs,
+                &mut local_entries,
                 |sub_dir| {
                     if depth < MAX_PARALLEL_STATS_DEPTH {
                         let global = Arc::clone(&global);
@@ -933,6 +951,7 @@ fn walk_dir_stats<'scope>(
         }
 
         for entry in entries {
+            local_entries = local_entries.saturating_add(1);
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(_) => continue,
@@ -976,6 +995,7 @@ fn walk_dir_stats<'scope>(
 
     global.add_bytes(local_bytes);
     global.merge_mtime_secs(local_mtime_secs);
+    global.add_entries(local_entries);
 }
 
 /// Fast macOS directory metadata reader using `getattrlistbulk(2)`.
@@ -988,6 +1008,7 @@ fn walk_dir_macos_bulk<F>(
     seen_inodes: &ShardedInodeSet,
     total_bytes: &mut u64,
     newest_mtime_secs: &mut u64,
+    total_entries: &mut u64,
     mut on_subdir: F,
 ) -> bool
 where
@@ -1119,6 +1140,7 @@ where
             if entry_len < 4 || offset + entry_len > buf.len() {
                 return false;
             }
+            *total_entries = total_entries.saturating_add(1);
 
             let entry_end = offset + entry_len;
             let mut cur = offset + 4;
@@ -1389,6 +1411,9 @@ mod tests {
             combined_stats.size_bytes,
             a_stats.size_bytes + c_stats.size_bytes
         );
+        // root, a.bin, sub/, sub/deep/, sub/deep/b.bin, sub/c.bin
+        assert_eq!(combined_stats.entries, 6);
+        assert_eq!(a_stats.entries, 1);
 
         let _ = fs::remove_dir_all(root);
     }
