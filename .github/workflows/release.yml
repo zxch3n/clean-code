@@ -132,7 +132,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bin="target/${{ matrix.target }}/release/clean-my-code"
+          bin="target/${{ matrix.target }}/release/offcut"
 
           glibc_versions="$(
             objdump -T "${bin}" \
@@ -166,14 +166,14 @@ jobs:
           version="${RELEASE_TAG#v}"
           target="${{ matrix.target }}"
 
-          bin="clean-my-code"
+          bin="offcut"
           ext=""
           if [[ "${{ runner.os }}" == "Windows" ]]; then
-            bin="clean-my-code.exe"
+            bin="offcut.exe"
             ext=".exe"
           fi
 
-          asset="clean-my-code-v${version}-${target}${ext}"
+          asset="offcut-v${version}-${target}${ext}"
           cp "target/${target}/release/${bin}" "${asset}"
           if [[ "${{ runner.os }}" != "Windows" ]]; then
             chmod +x "${asset}"

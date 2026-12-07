@@ -16,7 +16,7 @@ impl Fixture {
             .unwrap()
             .as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "clean-my-code cli {}-{stamp}-{}",
+            "offcut cli {}-{stamp}-{}",
             std::process::id(),
             NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed)
         ));
@@ -36,7 +36,7 @@ impl Fixture {
     }
 
     fn clean(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_clean-my-code"))
+        Command::new(env!("CARGO_BIN_EXE_offcut"))
             .arg("--root")
             .arg(&self.0)
             .arg("clean")

@@ -109,9 +109,9 @@ const DEFAULT_ARTIFACT_PREFIXES: &[&str] = &["target-", "cmake-build-"];
 const DEFAULT_ARTIFACT_SUFFIXES: &[&str] = &[".egg-info"];
 
 #[derive(Parser, Debug)]
-#[command(name = "clean-my-code", version)]
+#[command(name = "offcut", version)]
 #[command(
-    about = "Scan and clean gitignored build artifacts across cwd, agent worktrees, and temp dirs."
+    about = "Reclaim gitignored build artifacts across cwd, AI agent worktrees, and temp dirs."
 )]
 pub struct Cli {
     #[command(flatten)]

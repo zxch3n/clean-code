@@ -24,7 +24,7 @@ fn make_temp_dir(prefix: &str) -> PathBuf {
 
 #[test]
 fn scan_silently_skips_broken_worktrees() {
-    let root = make_temp_dir("clean-my-code-broken-worktree");
+    let root = make_temp_dir("offcut-broken-worktree");
     let broken = root.join("broken");
     let healthy = root.join("healthy");
     fs::create_dir_all(broken.join("node_modules")).unwrap();
@@ -39,7 +39,7 @@ fn scan_silently_skips_broken_worktrees() {
     fs::write(healthy.join(".gitignore"), "node_modules/\n").unwrap();
     fs::write(healthy.join("node_modules/artifact"), "test").unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_clean-my-code"))
+    let output = Command::new(env!("CARGO_BIN_EXE_offcut"))
         .arg("--root")
         .arg(&root)
         .arg("scan")
@@ -61,8 +61,8 @@ fn scan_silently_skips_broken_worktrees() {
 
 #[test]
 fn scan_json_finds_multiple_roots_target_prefix_and_nested_artifacts_inside_tracked_build() {
-    let root_a = make_temp_dir("clean-my-code-multi-a");
-    let root_b = make_temp_dir("clean-my-code-multi-b");
+    let root_a = make_temp_dir("offcut-multi-a");
+    let root_b = make_temp_dir("offcut-multi-b");
 
     // Repo A has a tracked `build/` folder containing an ignored `build/tools/node_modules`,
     // plus an ignored `target-e2e/` matching the `target-*` prefix pattern.
@@ -98,7 +98,7 @@ fn scan_json_finds_multiple_roots_target_prefix_and_nested_artifacts_inside_trac
     fs::write(repo_b.join(".gitignore"), ".zig-cache/\n").unwrap();
     fs::write(repo_b.join(".zig-cache/obj"), "zig").unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_clean-my-code"))
+    let output = Command::new(env!("CARGO_BIN_EXE_offcut"))
         .arg("--root")
         .arg(&root_a)
         .arg("--root")
@@ -134,8 +134,8 @@ fn scan_json_finds_multiple_roots_target_prefix_and_nested_artifacts_inside_trac
 
 #[test]
 fn roots_subcommand_outputs_valid_json() {
-    let root = make_temp_dir("clean-my-code-roots-cmd");
-    let output = Command::new(env!("CARGO_BIN_EXE_clean-my-code"))
+    let root = make_temp_dir("offcut-roots-cmd");
+    let output = Command::new(env!("CARGO_BIN_EXE_offcut"))
         .arg("--root")
         .arg(&root)
         .args(["roots", "--json"])

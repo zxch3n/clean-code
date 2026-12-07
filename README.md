@@ -1,6 +1,8 @@
-# clean-my-code
+# offcut
 
-A small, super fast tool to scan and remove **gitignored build artifacts** (e.g. `target/`, `target-*`, `node_modules/`, `dist/`, `.zig-cache/`) across your current workspace, AI coding agent worktrees, and temp directories — **grouped by Git repo root and tagged by source**.
+> Formerly `clean-my-code`.
+
+A small, super fast tool to sweep away **gitignored build offcuts** (e.g. `target/`, `target-*`, `node_modules/`, `dist/`, `.zig-cache/`) across your current workspace, AI coding agent worktrees, and temp directories — **grouped by Git repo root and tagged by source**.
 
 <img width="1294" height="1166" alt="CleanShot 2026-01-06 at 16 16 54@2x" src="https://github.com/user-attachments/assets/2428085f-8627-41f7-9f96-59abadafd567" />
 
@@ -37,9 +39,9 @@ Instead of blindly deleting by directory name, it verifies every candidate with 
 Option 1: via npm (prebuilt binary)
 
 ```bash
-npx clean-my-code
+npx offcut
 # or
-npm i -g clean-my-code
+npm i -g offcut
 ```
 
 Option 2: build from source (Rust required)
@@ -57,96 +59,96 @@ cargo run --release -- --help
 Default (TUI across cwd + agent worktrees + `/tmp`):
 
 ```bash
-clean-my-code
+offcut
 ```
 
 Only scan the current directory:
 
 ```bash
-clean-my-code --cwd-only
+offcut --cwd-only
 ```
 
 Filter default discovery to specific sources (repeatable):
 
 ```bash
-clean-my-code --source gemini --source codex --source tmp
-clean-my-code --source agents --source tmp scan --json
+offcut --source gemini --source codex --source tmp
+offcut --source agents --source tmp scan --json
 ```
 
 Choose explicit scan root(s) (disables default multi-root discovery):
 
 ```bash
-clean-my-code --root /path/to/workspace
-clean-my-code --root ~/code --root /tmp/bench
+offcut --root /path/to/workspace
+offcut --root ~/code --root /tmp/bench
 ```
 
 Exclude path prefix(es):
 
 ```bash
-clean-my-code --exclude ~/code/keep-warm
+offcut --exclude ~/code/keep-warm
 ```
 
 Control parallelism (Rayon):
 
 ```bash
-clean-my-code --threads 8
+offcut --threads 8
 ```
 
 TUI options:
 
 ```bash
-clean-my-code tui --min-size 1MiB
-clean-my-code tui --dry-run
+offcut tui --min-size 1MiB
+offcut tui --dry-run
 ```
 
 Scan-only report (no TUI):
 
 ```bash
-clean-my-code scan
-clean-my-code scan --summary
-clean-my-code scan --sort age --top 20 --older-than 7
-clean-my-code scan --json
+offcut scan
+offcut scan --summary
+offcut scan --sort age --top 20 --older-than 7
+offcut scan --json
 ```
 
 Inspect discovered scan roots & environment diagnostics:
 
 ```bash
-clean-my-code roots
-clean-my-code roots --json
+offcut roots
+offcut roots --json
 ```
 
 Add artifact dir names or simple `prefix*` / `*suffix` patterns (repeatable):
 
 ```bash
-clean-my-code --artifact .gradle --artifact "build-*"
+offcut --artifact .gradle --artifact "build-*"
 ```
 
 Only use your custom list (disable built-ins):
 
 ```bash
-clean-my-code --no-default-artifacts --artifact target --artifact node_modules
+offcut --no-default-artifacts --artifact target --artifact node_modules
 ```
 
-Run `clean-my-code --help` for the full CLI reference.
+Run `offcut --help` for the full CLI reference.
 
 ### CLI cleanup (no TUI)
 
 ```bash
 # One-flag preset cleanup for non-active agent worktrees & /tmp older than 1 day
-clean-my-code clean --preset ephemeral-1d --dry-run
-clean-my-code clean --preset ephemeral-1d --yes
+offcut clean --preset ephemeral-1d --dry-run
+offcut clean --preset ephemeral-1d --yes
 
 # Preview agent/tmp artifacts older than 1 day without deleting
-clean-my-code --source agents --source tmp clean --older-than 1 --dry-run
+offcut --source agents --source tmp clean --older-than 1 --dry-run
 
 # Delete without prompting (for scripts and AI agents)
-clean-my-code --source gemini --source tmp clean --older-than 1 --yes --json
+offcut --source gemini --source tmp clean --older-than 1 --yes --json
 
 # Explicit root cleanup
-clean-my-code --root /path/to/workspace clean --older-than 30 --min-size 100MiB --dry-run
+offcut --root /path/to/workspace clean --older-than 30 --min-size 100MiB --dry-run
 
 # Disable age and size filtering explicitly
-clean-my-code --root /path/to/workspace clean --older-than 0 --min-size 0 --yes
+offcut --root /path/to/workspace clean --older-than 0 --min-size 0 --yes
 ```
 
 Filters apply to each repo as a whole: by default, its combined artifact size must

@@ -401,7 +401,7 @@ mod tests {
 
     #[test]
     fn ignored_dir_with_force_tracked_file_is_rejected() {
-        let root = make_temp_dir("clean-my-code-tracked");
+        let root = make_temp_dir("offcut-tracked");
         assert!(
             Command::new("git")
                 .arg("init")
@@ -438,7 +438,7 @@ mod tests {
 
     #[test]
     fn find_git_root_respects_boundary_and_orphan_dot_git_file() {
-        let outer = make_temp_dir("clean-my-code-boundary");
+        let outer = make_temp_dir("offcut-boundary");
         fs::create_dir_all(outer.join(".git")).unwrap();
         let inner = outer.join("subroot");
         let candidate = inner.join("project/target");
@@ -460,7 +460,7 @@ mod tests {
 
     #[test]
     fn discover_linked_worktrees_supports_relative_and_absolute_gitdir() {
-        let root = make_temp_dir("clean-my-code-wt-discover");
+        let root = make_temp_dir("offcut-wt-discover");
         let main_repo = root.join("main-repo");
         let wt_abs = root.join("wt-abs");
         let wt_rel = root.join("wt-rel");

@@ -1308,7 +1308,7 @@ fn render_top_bar(frame: &mut Frame, area: Rect, options: &TuiOptions, app: &App
 
     let mut title_spans = vec![
         Span::styled(
-            " clean-my-code ",
+            " offcut ",
             Style::default()
                 .fg(Color::Black)
                 .bg(Color::Cyan)

@@ -1299,7 +1299,7 @@ mod tests {
 
     #[test]
     fn scan_skips_bare_git_and_finds_worktrees() {
-        let root = make_temp_dir("clean-my-code-scan");
+        let root = make_temp_dir("offcut-scan");
         let repo = root.join("repo");
 
         fs::create_dir_all(repo.join("bare.git/objects/target")).unwrap();
@@ -1323,7 +1323,7 @@ mod tests {
 
     #[test]
     fn scan_does_not_truncate_non_git_container_matching_artifact_name() {
-        let root = make_temp_dir("clean-my-code-nongit-build");
+        let root = make_temp_dir("offcut-nongit-build");
         let nested_repo = root.join("build/nested-repo");
         let target = nested_repo.join("target");
         fs::create_dir_all(&target).unwrap();
@@ -1339,7 +1339,7 @@ mod tests {
 
     #[test]
     fn scan_finds_deep_sibling_repos_and_repo_internal_claude_worktrees() {
-        let root = make_temp_dir("clean-my-code-deep-siblings");
+        let root = make_temp_dir("offcut-deep-siblings");
         let shallow_repo = root.join("container/shallow");
         fs::create_dir_all(shallow_repo.join(".git")).unwrap();
         let deep_repo = root.join("container/a/b/c/deep");
@@ -1377,7 +1377,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn hardlinked_files_and_nested_dirs_are_measured_accurately() {
-        let root = make_temp_dir("clean-my-code-hardlink");
+        let root = make_temp_dir("offcut-hardlink");
         fs::create_dir_all(root.join("sub/deep")).unwrap();
         let a = root.join("a.bin");
         let b = root.join("sub/deep/b.bin");
