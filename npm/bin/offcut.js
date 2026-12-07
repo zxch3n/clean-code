@@ -9,7 +9,7 @@ const PLATFORM_PACKAGES = {
   'darwin:x64': { pkg: 'offcut-darwin-x64', bin: 'bin/offcut' },
   'linux:arm64': { pkg: 'offcut-linux-arm64-gnu', bin: 'bin/offcut' },
   'linux:x64': { pkg: 'offcut-linux-x64-gnu', bin: 'bin/offcut' },
-  'win32:x64': { pkg: 'offcut-win32-x64-msvc', bin: 'bin/offcut.exe' },
+  'win32:x64': { pkg: '@rem2018/offcut-win32-x64-msvc', bin: 'bin/offcut.exe' },
 };
 
 function resolveBinaryPath() {

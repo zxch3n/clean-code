@@ -36,7 +36,7 @@ const TARGETS = [
     ext: '',
   },
   {
-    pkg: 'offcut-win32-x64-msvc',
+    pkg: '@rem2018/offcut-win32-x64-msvc',
     rustTarget: 'x86_64-pc-windows-msvc',
     os: ['win32'],
     cpu: ['x64'],
@@ -85,7 +85,7 @@ function main() {
       process.exit(1);
     }
 
-    const pkgDir = path.join(outDir, t.pkg);
+    const pkgDir = path.join(outDir, t.rustTarget);
     const binDir = path.join(pkgDir, 'bin');
     fs.mkdirSync(binDir, { recursive: true });
 

@@ -11,7 +11,7 @@
     "offcut-darwin-x64": "0.4.2",
     "offcut-linux-arm64-gnu": "0.4.2",
     "offcut-linux-x64-gnu": "0.4.2",
-    "offcut-win32-x64-msvc": "0.4.2"
+    "@rem2018/offcut-win32-x64-msvc": "0.4.2"
   },
   "files": [
     "bin/",

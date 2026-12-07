@@ -36,7 +36,7 @@
         {
           "type": "json",
           "path": "npm/package.json",
-          "jsonpath": "$.optionalDependencies.offcut-win32-x64-msvc"
+          "jsonpath": "$.optionalDependencies['@rem2018/offcut-win32-x64-msvc']"
         }
       ]
     }
