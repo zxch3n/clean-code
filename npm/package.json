@@ -1,17 +1,17 @@
 {
   "name": "offcut",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "Safely free disk space by cleaning old node_modules, target/, and other Git-ignored build folders across your repos and AI agent workspaces.",
   "license": "UNLICENSED",
   "bin": {
     "offcut": "bin/offcut.js"
   },
   "optionalDependencies": {
-    "offcut-darwin-arm64": "0.4.2",
-    "offcut-darwin-x64": "0.4.2",
-    "offcut-linux-arm64-gnu": "0.4.2",
-    "offcut-linux-x64-gnu": "0.4.2",
-    "@rem2018/offcut-win32-x64-msvc": "0.4.2"
+    "offcut-darwin-arm64": "0.4.3",
+    "offcut-darwin-x64": "0.4.3",
+    "offcut-linux-arm64-gnu": "0.4.3",
+    "offcut-linux-x64-gnu": "0.4.3",
+    "@rem2018/offcut-win32-x64-msvc": "0.4.3"
   },
   "files": [
     "bin/",
