@@ -1,10 +1,10 @@
 {
-  "name": "clean-my-code",
+  "name": "offcut",
   "version": "0.3.0",
-  "description": "Scan and clean gitignored build artifacts per Git repo.",
+  "description": "Reclaim gitignored build artifacts across your workspaces, AI agent worktrees, and temp dirs.",
   "license": "UNLICENSED",
   "bin": {
-    "clean-my-code": "bin/clean-my-code.js"
+    "offcut": "bin/offcut.js"
   },
   "scripts": {
     "postinstall": "node scripts/install.js"
