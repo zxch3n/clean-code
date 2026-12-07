@@ -1,7 +1,5 @@
 # offcut (npm)
 
-> Formerly `clean-my-code`.
-
 This npm package is a thin wrapper around the Rust `offcut` CLI.
 
 On install, it downloads a prebuilt binary for your OS/CPU and exposes the `offcut` command.
@@ -43,6 +41,10 @@ offcut scan --json
 # Inspect discovered scan roots & disk diagnostics
 offcut roots
 
+# Self-update the offcut binary
+offcut update --check
+offcut update
+
 # One-flag preset cleanup (non-active agent worktrees & /tmp >= 1d old)
 offcut clean --preset ephemeral-1d --dry-run
 offcut clean --preset ephemeral-1d --yes
@@ -63,7 +65,7 @@ For Linux `x64` prebuilt releases (`x86_64-unknown-linux-gnu`), CI enforces that
 If your platform isn’t covered, build from source (Rust required):
 
 ```bash
-cargo install --git https://github.com/zxch3n/clean-code --bin offcut
+cargo install --git https://github.com/zxch3n/offcut --bin offcut
 ```
 
 ## Install Details & Troubleshooting

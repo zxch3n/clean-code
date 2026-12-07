@@ -21,7 +21,7 @@ try {
   // Dependencies may not resolve if a user vendors this; fall back to no-proxy mode.
 }
 
-const REPO = 'zxch3n/clean-code';
+const REPO = 'zxch3n/offcut';
 
 function pkgVersion() {
   const pkg = require('../package.json');

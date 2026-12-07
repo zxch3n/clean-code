@@ -22,6 +22,7 @@ use crate::{
     scan::ArtifactMatcher,
     sources::{ScanPlan, SourceKind, build_scan_plan},
     tui::TuiOptions,
+    update::{UpdateOptions, run_update},
 };
 
 const DEFAULT_ARTIFACT_DIR_NAMES: &[&str] = &[
@@ -216,6 +217,28 @@ enum Command {
 
     /// Show discovered scan roots, disk free space, and environment diagnostics.
     Roots(RootsArgs),
+
+    /// Check for updates and self-update the offcut binary from GitHub Releases.
+    Update(UpdateArgs),
+}
+
+#[derive(Args, Debug, Clone)]
+struct UpdateArgs {
+    /// Only check whether a newer release is available without installing it.
+    #[arg(long)]
+    check: bool,
+
+    /// Install a specific release version (e.g. 0.4.0 or v0.4.0).
+    #[arg(long, value_name = "VERSION")]
+    version: Option<String>,
+
+    /// Reinstall even if the current binary is already up to date.
+    #[arg(long)]
+    force: bool,
+
+    /// Output machine-readable JSON to stdout.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -406,6 +429,16 @@ fn run_with_cli(cli: Cli) -> Result<()> {
         })
     });
 
+    if let Command::Update(args) = command {
+        return run_update(&UpdateOptions {
+            check_only: args.check,
+            target_version: args.version,
+            force: args.force,
+            json: args.json,
+            use_color,
+        });
+    }
+
     if let Command::Roots(args) = command {
         return run_roots(&plan, args.json, use_color);
     }
@@ -481,7 +514,7 @@ fn run_with_cli(cli: Cli) -> Result<()> {
                 dry_run: args.dry_run,
             },
         ),
-        Command::Roots(_) => unreachable!(),
+        Command::Roots(_) | Command::Update(_) => unreachable!(),
     }
 }
 

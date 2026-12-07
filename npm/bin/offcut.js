@@ -18,7 +18,7 @@ function run() {
     console.error('  npm i -g offcut  # or run npx offcut again');
     console.error('Or build from source (Rust required):');
     console.error(
-      '  cargo install --git https://github.com/zxch3n/clean-code --bin offcut',
+      '  cargo install --git https://github.com/zxch3n/offcut --bin offcut',
     );
     process.exit(1);
   }
