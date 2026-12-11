@@ -154,7 +154,7 @@ offcut --root ~/code clean --older-than 30 --min-size 100MiB --dry-run
 | `?` | Show keybinding help overlay |
 | `q` / `Esc` | Quit (or close Inspector / clear active search) |
 
-Presets are sticky while a scan is still streaming: rows that arrive later are matched automatically. Any manual selection or filter/search change (`Space`, `a`, `n`, Inspector toggles, scope/search edits) cancels the pending preset.
+Presets are sticky while a scan is still streaming: rows that arrive later are matched automatically. Single-repo/artifact `Space` and Inspector toggles preserve the active streaming preset for newly arriving rows, while bulk `a`/`n` and scope/search changes cancel or pause it.
 
 On the cleanup-complete screen, `c` copies any suggested follow-up commands as plain pasteable lines (falling back to the summary). After the TUI exits, the same summary is printed to the terminal so you can also select and copy it normally.
 

@@ -459,12 +459,8 @@ impl App {
             ScanEvent::Finished => {
                 self.scan_done = true;
                 self.scan_elapsed_final = Some(self.scan_started_at.elapsed());
-                if let Some(preset) = self.active_preset {
-                    let (dirs, repos) = self.selected_totals();
-                    self.status_notice = Some(format!(
-                        "Preset [{}]: selected {dirs} dir(s) in {repos} repo(s)",
-                        preset.label()
-                    ));
+                if self.active_preset.is_some() {
+                    self.refresh_preset_notice(options);
                 }
             }
         }
@@ -524,6 +520,7 @@ impl App {
             && self.is_row_visible(&self.items[idx], options)
         {
             select_matching_artifacts(&mut self.items[idx], preset, self.now);
+            self.refresh_preset_notice(options);
         }
     }
 
@@ -592,8 +589,18 @@ impl App {
         let len = scopes.len() as isize;
         let next_idx = ((current_idx + delta) % len + len) % len;
         self.scope_filter = scopes[next_idx as usize];
-        self.active_preset = None;
-        self.status_notice = None;
+        let prev_preset = self.active_preset.take();
+        self.status_notice = if !self.scan_done {
+            prev_preset.map(|preset| {
+                format!(
+                    "Preset [{}] paused on scope change while scanning; press {} to re-apply",
+                    preset.label(),
+                    preset.key_label()
+                )
+            })
+        } else {
+            None
+        };
         self.ensure_selection_valid(options);
     }
 
@@ -726,13 +733,21 @@ impl App {
         self.artifact_table_state.select(Some(next));
     }
 
+    fn after_single_item_toggle(&mut self, options: &TuiOptions) {
+        if !self.scan_done && self.active_preset.is_some() {
+            self.refresh_preset_notice(options);
+        } else {
+            self.active_preset = None;
+            self.status_notice = None;
+        }
+    }
+
     fn toggle_current(&mut self, options: &TuiOptions) {
         let Some(idx) = self.highlighted_item_index(options) else {
             return;
         };
-        self.active_preset = None;
         self.items[idx].toggle_all();
-        self.status_notice = None;
+        self.after_single_item_toggle(options);
     }
 
     fn toggle_current_artifact(&mut self, options: &TuiOptions) {
@@ -740,18 +755,16 @@ impl App {
             return;
         };
         let art_idx = self.artifact_table_state.selected().unwrap_or(0);
-        self.active_preset = None;
         self.items[idx].toggle_artifact(art_idx);
-        self.status_notice = None;
+        self.after_single_item_toggle(options);
     }
 
     fn set_current_repo_all_selected(&mut self, options: &TuiOptions, value: bool) {
         let Some(idx) = self.highlighted_item_index(options) else {
             return;
         };
-        self.active_preset = None;
         self.items[idx].set_all_selected(value);
-        self.status_notice = None;
+        self.after_single_item_toggle(options);
     }
 
     fn open_inspector(&mut self, options: &TuiOptions) {
@@ -792,9 +805,6 @@ impl App {
 
     fn apply_preset(&mut self, options: &TuiOptions, preset: SelectionPreset) {
         let visible = self.visible_indices(options);
-        let mut matched_repos = 0usize;
-        let mut matched_dirs = 0usize;
-        let mut skipped_active = 0usize;
 
         // Presets are an explicit "replace selection" action. Clear every repo,
         // including rows hidden by the current search/scope filter, so a stale
@@ -806,18 +816,33 @@ impl App {
 
         let now = self.now;
         for idx in visible {
-            let dirs = select_matching_artifacts(&mut self.items[idx], preset, now);
+            select_matching_artifacts(&mut self.items[idx], preset, now);
+        }
+
+        self.active_preset = Some(preset);
+        self.refresh_preset_notice(options);
+    }
+
+    fn refresh_preset_notice(&mut self, options: &TuiOptions) {
+        let Some(preset) = self.active_preset else {
+            return;
+        };
+        let now = self.now;
+        let mut matched_repos = 0usize;
+        let mut matched_dirs = 0usize;
+        let mut skipped_active = 0usize;
+
+        for idx in self.visible_indices(options) {
+            let item = &self.items[idx];
+            let dirs = item.selected_count();
             if dirs > 0 {
                 matched_repos += 1;
                 matched_dirs += dirs;
-            } else if self.items[idx].report.is_active()
-                && count_matching_artifacts(&self.items[idx], preset, now) > 0
-            {
+            } else if item.report.is_active() && count_matching_artifacts(item, preset, now) > 0 {
                 skipped_active += 1;
             }
         }
 
-        self.active_preset = Some(preset);
         let in_view = if self.search_query.is_empty() && self.scope_filter.is_none() {
             ""
         } else {
@@ -835,23 +860,10 @@ impl App {
             )
         } else {
             format!(
-                "Preset [{}] active: {matched_dirs} dir(s) so far{in_view}{active_note}; new matching results are added automatically",
+                "Preset [{}] active: {matched_dirs} dir(s) in {matched_repos} repo(s) so far{in_view}{active_note}; new matching results are added automatically",
                 preset.label()
             )
         });
-    }
-
-    fn selected_totals(&self) -> (usize, usize) {
-        let mut dirs = 0usize;
-        let mut repos = 0usize;
-        for item in &self.items {
-            let count = item.selected_count();
-            if count > 0 {
-                repos += 1;
-                dirs += count;
-            }
-        }
-        (dirs, repos)
     }
 
     fn plan_selected_targets(&self, options: &TuiOptions) -> (Vec<DeleteTarget>, ConfirmStats) {
@@ -928,7 +940,7 @@ struct ConfirmStats {
     top_preview: Vec<(SourceKind, String, u64)>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SelectionPreset {
     OlderThan1d,
     OlderThan7d,
@@ -987,6 +999,14 @@ impl SelectionPreset {
             Self::OlderThan1d => ">1d",
             Self::OlderThan7d => ">7d",
             Self::OlderThan30d => ">30d",
+        }
+    }
+
+    fn key_label(self) -> &'static str {
+        match self {
+            Self::OlderThan1d => "1",
+            Self::OlderThan7d => "2",
+            Self::OlderThan30d => "3",
         }
     }
 }
@@ -1900,7 +1920,7 @@ fn render_inspect_modal(frame: &mut Frame, options: &TuiOptions, app: &mut App) 
 }
 
 fn render_footer(frame: &mut Frame, area: Rect, app: &App) {
-    let mut lines = vec![help_line()];
+    let mut lines = vec![help_line(app.active_preset)];
     if area.height >= 2 {
         let status = app
             .status_notice
@@ -2535,22 +2555,41 @@ fn progress_line(app: &App) -> String {
     )
 }
 
-fn help_line() -> Line<'static> {
+fn help_line(active_preset: Option<SelectionPreset>) -> Line<'static> {
     let key_style = Style::default()
         .fg(Color::LightBlue)
         .add_modifier(Modifier::BOLD);
-    Line::from(vec![
+    let active_style = Style::default()
+        .fg(Color::Black)
+        .bg(Color::LightGreen)
+        .add_modifier(Modifier::BOLD);
+
+    let mut spans = vec![
         Span::raw(" "),
         Span::styled("Space", key_style),
         Span::raw(" select  "),
         Span::styled("i", key_style),
         Span::raw(" inspect  "),
-        Span::styled("1", key_style),
-        Span::raw(" >1d  "),
-        Span::styled("2", key_style),
-        Span::raw(" >7d  "),
-        Span::styled("3", key_style),
-        Span::raw(" >30d  "),
+    ];
+
+    for preset in [
+        SelectionPreset::OlderThan1d,
+        SelectionPreset::OlderThan7d,
+        SelectionPreset::OlderThan30d,
+    ] {
+        if active_preset == Some(preset) {
+            spans.push(Span::styled(
+                format!(" {} {} ", preset.key_label(), preset.label()),
+                active_style,
+            ));
+            spans.push(Span::raw(" "));
+        } else {
+            spans.push(Span::styled(preset.key_label(), key_style));
+            spans.push(Span::raw(format!(" {}  ", preset.label())));
+        }
+    }
+
+    spans.extend([
         Span::styled("/", key_style),
         Span::raw(" search  "),
         Span::styled("Tab", key_style),
@@ -2561,7 +2600,9 @@ fn help_line() -> Line<'static> {
         Span::raw(" help  "),
         Span::styled("q", key_style),
         Span::raw(" quit"),
-    ])
+    ]);
+
+    Line::from(spans)
 }
 
 fn spawn_clean_worker(
@@ -3034,5 +3075,157 @@ mod tests {
             app.selected_repo_root(&options),
             Some(PathBuf::from("/repo/small"))
         );
+    }
+
+    #[test]
+    fn manual_single_toggle_keeps_streaming_preset_active_for_later_rows() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(400 * 86_400);
+        let options = TuiOptions {
+            min_size_bytes: 1024,
+            dry_run: true,
+        };
+        let mut app = App::new(now, 2, None);
+
+        app.apply_preset(&options, SelectionPreset::OlderThan1d);
+
+        app.insert_repo(
+            &options,
+            make_report(SourceKind::Lody, "/lody/first", 20_000, 10, now, vec![]),
+        );
+        assert!(app.items[0].is_fully_selected());
+
+        // Single-repo toggle unselects `/lody/first`, while keeping the streaming preset active.
+        app.toggle_current(&options);
+        assert!(!app.items[0].is_any_selected());
+        assert_eq!(app.active_preset, Some(SelectionPreset::OlderThan1d));
+
+        // A 93-day CWD project arriving later must still be selected automatically.
+        app.insert_repo(
+            &options,
+            make_report(SourceKind::Cwd, "/code/93d-proj", 10_000, 93, now, vec![]),
+        );
+        let toggled = app
+            .items
+            .iter()
+            .find(|i| i.report.repo_root.as_path() == Path::new("/lody/first"))
+            .unwrap();
+        let old_cwd = app
+            .items
+            .iter()
+            .find(|i| i.report.repo_root.as_path() == Path::new("/code/93d-proj"))
+            .unwrap();
+        assert!(!toggled.is_any_selected());
+        assert!(old_cwd.is_fully_selected());
+
+        // An active 93-day repo arriving later is skipped and reflected immediately in notice.
+        app.insert_repo(
+            &options,
+            make_report(
+                SourceKind::Tmp,
+                "/tmp/active-93d",
+                5_000,
+                93,
+                now,
+                vec![ActiveReason::RunningProcess],
+            ),
+        );
+        let streaming_notice = app.status_notice.as_deref().unwrap();
+        assert!(streaming_notice.contains("in 1 repo(s) so far"));
+        assert!(streaming_notice.contains("skipped 1 active"));
+
+        app.apply_scan_event(&options, ScanEvent::Finished);
+        let final_notice = app.status_notice.as_deref().unwrap();
+        assert!(final_notice.contains("selected 2 dir(s) in 1 repo(s)"));
+        assert!(final_notice.contains("skipped 1 active"));
+
+        // Once the scan has finished, a single toggle exits the preset indicator.
+        app.toggle_current(&options);
+        assert!(app.active_preset.is_none());
+    }
+
+    #[test]
+    fn streaming_preset_finished_notice_preserves_in_view_and_skipped_active() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(400 * 86_400);
+        let options = TuiOptions {
+            min_size_bytes: 1024,
+            dry_run: true,
+        };
+        let mut app = App::new(now, 2, None);
+        app.scope_filter = Some(SourceKind::Cwd);
+
+        app.apply_preset(&options, SelectionPreset::OlderThan1d);
+
+        app.insert_repo(
+            &options,
+            make_report(SourceKind::Cwd, "/code/93d-idle", 10_000, 93, now, vec![]),
+        );
+        app.insert_repo(
+            &options,
+            make_report(
+                SourceKind::Cwd,
+                "/code/93d-active",
+                10_000,
+                93,
+                now,
+                vec![ActiveReason::RunningProcess],
+            ),
+        );
+        app.insert_repo(
+            &options,
+            make_report(
+                SourceKind::Lody,
+                "/lody/93d-hidden",
+                10_000,
+                93,
+                now,
+                vec![],
+            ),
+        );
+
+        let cwd_idle = app
+            .items
+            .iter()
+            .find(|i| i.report.repo_root.as_path() == Path::new("/code/93d-idle"))
+            .unwrap();
+        let lody_hidden = app
+            .items
+            .iter()
+            .find(|i| i.report.repo_root.as_path() == Path::new("/lody/93d-hidden"))
+            .unwrap();
+        assert!(cwd_idle.is_fully_selected());
+        assert!(!lody_hidden.is_any_selected());
+
+        app.apply_scan_event(&options, ScanEvent::Finished);
+        let notice = app.status_notice.as_deref().unwrap();
+        assert!(notice.contains("in view"));
+        assert!(notice.contains("skipped 1 active"));
+    }
+
+    #[test]
+    fn scope_change_during_streaming_preset_pauses_with_notice() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(400 * 86_400);
+        let options = TuiOptions {
+            min_size_bytes: 1024,
+            dry_run: true,
+        };
+        let mut app = App::new(now, 2, None);
+
+        app.insert_repo(
+            &options,
+            make_report(SourceKind::Cwd, "/code/a", 10_000, 10, now, vec![]),
+        );
+        app.insert_repo(
+            &options,
+            make_report(SourceKind::Lody, "/lody/b", 20_000, 10, now, vec![]),
+        );
+
+        app.apply_preset(&options, SelectionPreset::OlderThan1d);
+        assert_eq!(app.active_preset, Some(SelectionPreset::OlderThan1d));
+
+        app.cycle_scope(&options, 1);
+        assert!(app.active_preset.is_none());
+        let notice = app.status_notice.as_deref().unwrap();
+        assert!(notice.contains("paused"));
+        assert!(notice.contains("1"));
     }
 }
