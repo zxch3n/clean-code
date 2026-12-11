@@ -1,6 +1,6 @@
 [package]
 name = "offcut"
-version = "0.4.3"
+version = "0.4.4"
 edition = "2024"
 description = "Safely free disk space by cleaning old node_modules, target/, and other Git-ignored build folders across your repos and AI agent workspaces."
 repository = "https://github.com/zxch3n/offcut"

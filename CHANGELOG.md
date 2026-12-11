@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.4](https://github.com/zxch3n/offcut/compare/v0.4.3...v0.4.4) (2026-12-11)
+
+
+### Bug Fixes
+
+* **tui:** preserve streaming presets across single toggles and update live status ([#17](https://github.com/zxch3n/offcut/issues/17)) ([9d28387](https://github.com/zxch3n/offcut/commit/9d283878a4ea1b7a7af76734a57621b2a5a4f396))
+
+
+### Performance Improvements
+
+* **clean:** speed up deletion and fix TUI presets/copy ([#15](https://github.com/zxch3n/offcut/issues/15)) ([dd13c1c](https://github.com/zxch3n/offcut/commit/dd13c1cabc1c420670b80032ba91f0c602d99efd))
+
 ## [0.4.3](https://github.com/zxch3n/offcut/compare/v0.4.2...v0.4.3) (2026-12-07)
 
 
